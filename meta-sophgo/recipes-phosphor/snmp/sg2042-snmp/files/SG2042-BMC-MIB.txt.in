@@ -1,0 +1,218 @@
+SG2042-BMC-MIB DEFINITIONS ::= BEGIN
+
+IMPORTS
+    MODULE-IDENTITY, OBJECT-TYPE, NOTIFICATION-TYPE, Integer32, Counter32
+        FROM SNMPv2-SMI
+    DisplayString FROM SNMPv2-TC;
+
+sg2042 MODULE-IDENTITY
+    LAST-UPDATED "202610290000Z"
+    ORGANIZATION "DongShan SG2042 platform"
+    CONTACT-INFO "SG2042 platform maintainers"
+    DESCRIPTION
+        "D-Bus backed SG2042 management. Default OID is the Net-SNMP private
+         testing playpen, NOT a registered product enterprise number. Before
+         public release configure the recipe oid_root to an allocated subtree
+         and distribute the regenerated MIB. This module does not assert full
+         Level 1 compliance or fabricate unprovisioned asset data."
+    REVISION "202610290000Z"
+    DESCRIPTION "Initial SG2042 AgentX implementation."
+    ::= { @ROOT@ }
+
+sgNotifications OBJECT IDENTIFIER ::= { sg2042 0 }
+sgSystem OBJECT IDENTIFIER ::= { sg2042 1 }
+sgSensors OBJECT IDENTIFIER ::= { sg2042 2 }
+sgInventory OBJECT IDENTIFIER ::= { sg2042 3 }
+sgEvents OBJECT IDENTIFIER ::= { sg2042 4 }
+
+sgProductName OBJECT-TYPE
+    SYNTAX DisplayString MAX-ACCESS read-only STATUS current
+    DESCRIPTION "Model from the SG2042 board Inventory.Decorator.Asset. Empty if unprovisioned."
+    ::= { sgSystem 1 }
+sgSerialNumber OBJECT-TYPE
+    SYNTAX DisplayString MAX-ACCESS read-only STATUS current
+    DESCRIPTION "Actual board serial number. Empty if absent/placeholder; never generated."
+    ::= { sgSystem 2 }
+sgAssetTag OBJECT-TYPE
+    SYNTAX DisplayString MAX-ACCESS read-only STATUS current
+    DESCRIPTION "Board AssetTag from D-Bus, empty if not provisioned."
+    ::= { sgSystem 3 }
+sgFirmwareVersion OBJECT-TYPE
+    SYNTAX DisplayString MAX-ACCESS read-only STATUS current
+    DESCRIPTION "BMC VERSION_ID from os-release."
+    ::= { sgSystem 4 }
+sgPowerState OBJECT-TYPE
+    SYNTAX INTEGER { unknown(1), off(2), on(3) }
+    MAX-ACCESS read-only STATUS current
+    DESCRIPTION "CurrentPowerState from Chassis0. No instance if D-Bus is unavailable."
+    ::= { sgSystem 5 }
+sgPowerAction OBJECT-TYPE
+    SYNTAX INTEGER { noAction(1), powerOn(2), hardPowerOff(3), reboot(4) }
+    MAX-ACCESS read-write STATUS current
+    DESCRIPTION
+        "Reads noAction. SET requests an existing D-Bus host/chassis transition.
+         hardPowerOff is immediate and can lose host data. Reboot requires the
+         host to be on. Only single-varbind SET requests are accepted; successful
+         SET acknowledges a requested transition, not its hardware completion."
+    ::= { sgSystem 6 }
+sgBootDevice OBJECT-TYPE
+    SYNTAX INTEGER { default(1), disk(2), network(3), externalMedia(4),
+                     removableMedia(5), setup(6), safe(7), http(8) }
+    MAX-ACCESS read-write STATUS current
+    DESCRIPTION
+        "BootSource/BootMode shared with IPMI and Redfish on SG2042.
+         Device SET does not enable the override: SET sgBootPolicy separately.
+         This is a request to platform firmware; actual source support depends
+         on the host firmware. Single-varbind SET only."
+    ::= { sgSystem 7 }
+sgBootPolicy OBJECT-TYPE
+    SYNTAX INTEGER { disabled(1), once(2), continuous(3) }
+    MAX-ACCESS read-write STATUS current
+    DESCRIPTION "Boot Enabled and one_time Enabled. Single-varbind SET only."
+    ::= { sgSystem 8 }
+sgEventCount OBJECT-TYPE
+    SYNTAX Counter32 MAX-ACCESS read-only STATUS current
+    DESCRIPTION "Notifications handed to AgentX since this provider started; not an acknowledgement from a receiver."
+    ::= { sgSystem 9 }
+
+sgSensorTable OBJECT-TYPE
+    SYNTAX SEQUENCE OF SgSensorEntry MAX-ACCESS not-accessible STATUS current
+    DESCRIPTION "All mapped Sensor.Value objects including PSU and fan readings."
+    ::= { sgSensors 1 }
+sgSensorEntry OBJECT-TYPE
+    SYNTAX SgSensorEntry MAX-ACCESS not-accessible STATUS current
+    DESCRIPTION "Index is the positive 31-bit FNV-1a hash of the D-Bus path; discovery-order independent."
+    INDEX { sgSensorIndex }
+    ::= { sgSensorTable 1 }
+SgSensorEntry ::= SEQUENCE {
+    sgSensorIndex Integer32, sgSensorPath DisplayString,
+    sgSensorName DisplayString, sgSensorUnit DisplayString,
+    sgSensorReading DisplayString, sgSensorMilliValue Integer32,
+    sgSensorExponent Integer32, sgSensorStatus INTEGER
+}
+sgSensorIndex OBJECT-TYPE
+    SYNTAX Integer32 (1..2147483647) MAX-ACCESS not-accessible STATUS current
+    DESCRIPTION "Stable index derived from the D-Bus path."
+    ::= { sgSensorEntry 1 }
+sgSensorPath OBJECT-TYPE
+    SYNTAX DisplayString MAX-ACCESS read-only STATUS current
+    DESCRIPTION "D-Bus Sensor.Value object path."
+    ::= { sgSensorEntry 2 }
+sgSensorName OBJECT-TYPE
+    SYNTAX DisplayString MAX-ACCESS read-only STATUS current
+    DESCRIPTION "D-Bus sensor name."
+    ::= { sgSensorEntry 3 }
+sgSensorUnit OBJECT-TYPE
+    SYNTAX DisplayString MAX-ACCESS read-only STATUS current
+    DESCRIPTION "Actual D-Bus base unit, e.g. DegreesC, Volts, Amperes, Watts, RPMS."
+    ::= { sgSensorEntry 4 }
+sgSensorReading OBJECT-TYPE
+    SYNTAX DisplayString MAX-ACCESS read-only STATUS current
+    DESCRIPTION "Round-trippable decimal D-Bus reading in base units. No instance when unavailable or nonfinite."
+    ::= { sgSensorEntry 5 }
+sgSensorMilliValue OBJECT-TYPE
+    SYNTAX Integer32 MAX-ACCESS read-only STATUS current
+    DESCRIPTION
+        "Reading multiplied by 1000 and rounded to nearest Integer32. Example:
+         1.205 A is 1205, 19.937 A is 19937, 222.5 V is 222500.
+         No instance for unavailable/nonfinite/out-of-range values, never
+         truncates or wraps. For very large energy values use sgSensorReading."
+    ::= { sgSensorEntry 6 }
+sgSensorExponent OBJECT-TYPE
+    SYNTAX Integer32 (-3..-3) MAX-ACCESS read-only STATUS current
+    DESCRIPTION "Base-10 exponent for sgSensorMilliValue. Base value = milliValue * 10^-3."
+    ::= { sgSensorEntry 7 }
+sgSensorStatus OBJECT-TYPE
+    SYNTAX INTEGER { ok(1), warning(2), critical(3), unavailable(4) }
+    MAX-ACCESS read-only STATUS current
+    DESCRIPTION "Sensor availability, operational state and actual threshold alarm properties."
+    ::= { sgSensorEntry 8 }
+
+sgInventoryTable OBJECT-TYPE
+    SYNTAX SEQUENCE OF SgInventoryEntry MAX-ACCESS not-accessible STATUS current
+    DESCRIPTION "Real D-Bus inventory, including PSU and fan entries when published by the platform."
+    ::= { sgInventory 1 }
+sgInventoryEntry OBJECT-TYPE
+    SYNTAX SgInventoryEntry MAX-ACCESS not-accessible STATUS current
+    DESCRIPTION "Inventory path indexed with the same stable index algorithm as sensors."
+    INDEX { sgInventoryIndex }
+    ::= { sgInventoryTable 1 }
+SgInventoryEntry ::= SEQUENCE {
+    sgInventoryIndex Integer32, sgInventoryPath DisplayString,
+    sgInventoryKind DisplayString, sgInventoryName DisplayString,
+    sgInventoryManufacturer DisplayString, sgInventoryModel DisplayString,
+    sgInventorySerial DisplayString, sgInventoryPart DisplayString,
+    sgInventoryAssetTag DisplayString, sgInventoryPresent INTEGER,
+    sgInventoryFunctional INTEGER
+}
+sgInventoryIndex OBJECT-TYPE
+    SYNTAX Integer32 (1..2147483647) MAX-ACCESS not-accessible STATUS current
+    DESCRIPTION "Stable D-Bus inventory path index."
+    ::= { sgInventoryEntry 1 }
+sgInventoryPath OBJECT-TYPE
+    SYNTAX DisplayString MAX-ACCESS read-only STATUS current
+    DESCRIPTION "D-Bus inventory object path."
+    ::= { sgInventoryEntry 2 }
+sgInventoryKind OBJECT-TYPE
+    SYNTAX DisplayString MAX-ACCESS read-only STATUS current
+    DESCRIPTION "Inventory class, including PowerSupply, Fan, Board, Chassis, System or other."
+    ::= { sgInventoryEntry 3 }
+sgInventoryName OBJECT-TYPE
+    SYNTAX DisplayString MAX-ACCESS read-only STATUS current
+    DESCRIPTION "Inventory PrettyName or object name."
+    ::= { sgInventoryEntry 4 }
+sgInventoryManufacturer OBJECT-TYPE
+    SYNTAX DisplayString MAX-ACCESS read-only STATUS current
+    DESCRIPTION "Actual Inventory.Decorator.Asset Manufacturer, empty if absent."
+    ::= { sgInventoryEntry 5 }
+sgInventoryModel OBJECT-TYPE
+    SYNTAX DisplayString MAX-ACCESS read-only STATUS current
+    DESCRIPTION "Actual model, empty if absent."
+    ::= { sgInventoryEntry 6 }
+sgInventorySerial OBJECT-TYPE
+    SYNTAX DisplayString MAX-ACCESS read-only STATUS current
+    DESCRIPTION "Actual serial number, empty if absent or placeholder."
+    ::= { sgInventoryEntry 7 }
+sgInventoryPart OBJECT-TYPE
+    SYNTAX DisplayString MAX-ACCESS read-only STATUS current
+    DESCRIPTION "Actual part number, empty if absent."
+    ::= { sgInventoryEntry 8 }
+sgInventoryAssetTag OBJECT-TYPE
+    SYNTAX DisplayString MAX-ACCESS read-only STATUS current
+    DESCRIPTION "Actual asset tag, empty if absent."
+    ::= { sgInventoryEntry 9 }
+sgInventoryPresent OBJECT-TYPE
+    SYNTAX INTEGER { present(1), absent(2), unknown(3) }
+    MAX-ACCESS read-only STATUS current
+    DESCRIPTION "Actual Inventory.Item Present or unknown."
+    ::= { sgInventoryEntry 10 }
+sgInventoryFunctional OBJECT-TYPE
+    SYNTAX INTEGER { functional(1), failed(2), unknown(3) }
+    MAX-ACCESS read-only STATUS current
+    DESCRIPTION "Actual OperationalStatus Functional or unknown."
+    ::= { sgInventoryEntry 11 }
+
+sgEventPath OBJECT-TYPE
+    SYNTAX DisplayString MAX-ACCESS accessible-for-notify STATUS current
+    DESCRIPTION "D-Bus path of the event origin."
+    ::= { sgEvents 1 }
+sgEventProperty OBJECT-TYPE
+    SYNTAX DisplayString MAX-ACCESS accessible-for-notify STATUS current
+    DESCRIPTION "Threshold alarm or CurrentPowerState property."
+    ::= { sgEvents 2 }
+sgEventValue OBJECT-TYPE
+    SYNTAX DisplayString MAX-ACCESS accessible-for-notify STATUS current
+    DESCRIPTION "asserted/cleared for sensor alarms, full D-Bus enum for power events."
+    ::= { sgEvents 3 }
+sgSensorAlarm NOTIFICATION-TYPE
+    OBJECTS { sgEventPath, sgEventProperty, sgEventValue }
+    STATUS current
+    DESCRIPTION "A real sensor threshold alarm assertion or deassertion."
+    ::= { sgNotifications 1 }
+sgPowerChanged NOTIFICATION-TYPE
+    OBJECTS { sgEventPath, sgEventProperty, sgEventValue }
+    STATUS current
+    DESCRIPTION "A real chassis power-state transition."
+    ::= { sgNotifications 2 }
+
+END

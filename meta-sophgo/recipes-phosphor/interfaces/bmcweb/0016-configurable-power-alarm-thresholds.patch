@@ -1,0 +1,151 @@
+From: DongShan SG2042 BMC
+Subject: [PATCH] Sensor: add authenticated persistent power threshold PATCH
+
+Upstream-Status: Inappropriate [SG2042 platform policy]
+
+diff --git a/redfish-core/lib/sensors.hpp b/redfish-core/lib/sensors.hpp
+index 6be9e86bc1..be6b6e3473 100644
+--- a/redfish-core/lib/sensors.hpp
++++ b/redfish-core/lib/sensors.hpp
+@@ -2850,12 +2850,15 @@ inline void
+     }
+     const auto& valueIface = *mapperResponse.begin();
+     const std::string& connectionName = valueIface.first;
++    const bool canEditPowerThresholds =
++        std::find(valueIface.second.begin(), valueIface.second.end(),
++                  "com.sophgo.Sensor.PowerThresholds") != valueIface.second.end();
+     BMCWEB_LOG_DEBUG << "Looking up " << connectionName;
+     BMCWEB_LOG_DEBUG << "Path " << sensorPath;
+ 
+     sdbusplus::asio::getAllProperties(
+         *crow::connections::systemBus, connectionName, sensorPath, "",
+-        [asyncResp,
++        [asyncResp, canEditPowerThresholds,
+          sensorPath](const boost::system::error_code ec,
+                      const ::dbus::utility::DBusPropertiesMap& valuesDict) {
+         if (ec)
+@@ -2869,6 +2872,9 @@ inline void
+         std::string type = path.filename();
+         objectPropertiesToJson(name, type, sensors::node::sensors, valuesDict,
+                                asyncResp->res.jsonValue, nullptr);
++        asyncResp->res.addHeader(boost::beast::http::field::allow,
++                                 canEditPowerThresholds ? "GET, HEAD, PATCH"
++                                                        : "GET, HEAD");
+         });
+ }
+ 
+@@ -2918,6 +2924,102 @@ inline void handleSensorGet(App& app, const crow::Request& req,
+         });
+ }
+ 
++inline void handlePowerThresholdPatch(
++    App& app, const crow::Request& req,
++    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
++    const std::string& chassisId, const std::string& sensorId)
++{
++    if (!redfish::setUpRedfishRoute(app, req, asyncResp))
++    {
++        return;
++    }
++    std::optional<double> warning;
++    std::optional<double> critical;
++    if (!json_util::readJsonPatch(req, asyncResp->res,
++                                  "Thresholds/UpperCaution/Reading", warning,
++                                  "Thresholds/UpperCritical/Reading", critical))
++    {
++        return;
++    }
++    if (!warning && !critical)
++    {
++        messages::noOperation(asyncResp->res);
++        return;
++    }
++    auto [type, name] = splitSensorNameAndType(sensorId);
++    if (type != "power" || name.empty())
++    {
++        messages::propertyNotWritable(asyncResp->res, "Thresholds");
++        return;
++    }
++    std::map<std::string, double> updates;
++    if (warning)
++    {
++        updates.emplace("WarningHigh", *warning);
++    }
++    if (critical)
++    {
++        updates.emplace("CriticalHigh", *critical);
++    }
++    std::string sensorPath = "/xyz/openbmc_project/sensors/power/" + name;
++    // Use the same inventory associations as the collection. A fabricated
++    // chassis or a sensor belonging to another chassis must never be writable.
++    getChassis(
++        asyncResp, chassisId, sensors::node::sensors, dbus::sensorPaths,
++        [asyncResp, sensorId, sensorPath, updates](
++            const std::shared_ptr<std::set<std::string>>& sensorNames) {
++        if (!sensorNames->contains(sensorPath))
++        {
++            messages::resourceNotFound(asyncResp->res, "Sensor", sensorId);
++            return;
++        }
++        asyncResp->res.jsonValue = nlohmann::json::object();
++        constexpr std::array<std::string_view, 1> interfaces = {
++            "com.sophgo.Sensor.PowerThresholds"};
++        ::dbus::utility::getDbusObject(
++            sensorPath, interfaces,
++            [asyncResp, sensorPath, updates](
++                const boost::system::error_code& ec,
++                const ::dbus::utility::MapperGetObject& services) {
++            if (ec || services.empty())
++            {
++                messages::propertyNotWritable(asyncResp->res, "Thresholds");
++                return;
++            }
++            if (services.size() != 1)
++            {
++                messages::internalError(asyncResp->res);
++                return;
++            }
++            // One backend call merges omitted fields with the latest values,
++            // validates the full pair and persists it before applying it.
++            crow::connections::systemBus->async_method_call(
++                [asyncResp](const boost::system::error_code& error,
++                            const sdbusplus::message_t& message) {
++                if (error)
++                {
++                    const sd_bus_error* detail = message.get_error();
++                    if (detail != nullptr && detail->name != nullptr &&
++                        std::string_view(detail->name) ==
++                            "org.freedesktop.DBus.Error.InvalidArgs")
++                    {
++                        messages::propertyValueOutOfRange(
++                            asyncResp->res, "power thresholds", "Thresholds");
++                    }
++                    else
++                    {
++                        messages::internalError(asyncResp->res);
++                    }
++                    return;
++                }
++                asyncResp->res.result(boost::beast::http::status::no_content);
++                },
++                services.front().first, sensorPath,
++                "com.sophgo.Sensor.PowerThresholds", "SetThresholds", updates);
++            });
++        });
++}
++
+ } // namespace sensors
+ 
+ inline void requestRoutesSensorCollection(App& app)
+@@ -2934,6 +3036,11 @@ inline void requestRoutesSensor(App& app)
+         .privileges(redfish::privileges::getSensor)
+         .methods(boost::beast::http::verb::get)(
+             std::bind_front(sensors::handleSensorGet, std::ref(app)));
++
++    BMCWEB_ROUTE(app, "/redfish/v1/Chassis/<str>/Sensors/<str>/")
++        .privileges(redfish::privileges::patchSensor)
++        .methods(boost::beast::http::verb::patch)(
++            std::bind_front(sensors::handlePowerThresholdPatch, std::ref(app)));
+ }
+ 
+ } // namespace redfish

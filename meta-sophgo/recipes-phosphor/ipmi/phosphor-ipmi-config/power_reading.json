@@ -1,0 +1,18 @@
+{
+  "path_groups": [
+    [
+      "/xyz/openbmc_project/sensors/power/total_power"
+    ],
+    [
+      "/xyz/openbmc_project/sensors/power/Total_Power"
+    ],
+    [
+      "/xyz/openbmc_project/sensors/power/PSU1_Input_Power",
+      "/xyz/openbmc_project/sensors/power/PSU2_Input_Power"
+    ],
+    [
+      "/xyz/openbmc_project/sensors/power/PSU1_Output_Power",
+      "/xyz/openbmc_project/sensors/power/PSU2_Output_Power"
+    ]
+  ]
+}

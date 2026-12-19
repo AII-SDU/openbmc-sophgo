@@ -1,0 +1,19 @@
+[Unit]
+Description=DongShan SG2042 D-Bus SNMP AgentX provider
+Requires=snmpd.service
+PartOf=snmpd.service
+After=snmpd.service dbus.service xyz.openbmc_project.ObjectMapper.service
+
+[Service]
+ExecStart=/usr/sbin/sg2042-snmp
+Restart=always
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

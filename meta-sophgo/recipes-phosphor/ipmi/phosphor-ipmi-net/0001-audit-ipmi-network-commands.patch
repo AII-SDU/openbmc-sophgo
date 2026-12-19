@@ -1,0 +1,74 @@
+From: DongShan SG2042 contributors
+Subject: [PATCH] Implement Level 1 security policy and management audit
+
+--- a/message_handler.cpp
++++ b/message_handler.cpp
+@@ -1,4 +1,5 @@
+ #include "message_handler.hpp"
++#include "DongshanSecurity.hpp"
+ 
+ #include "command_table.hpp"
+ #include "main.hpp"
+@@ -66,6 +67,25 @@
+         {
+             if (outPayload)
+             {
++                // Record command identity and actual completion, never command
++                // data (Set User Password, RAKP keys, FRU payload, etc.).
++                if (inMessage && session && channel &&
++                    inMessage->payloadType == PayloadType::IPMI)
++                {
++                    try
++                    {
++                        uint32_t remoteAddress = 0;
++                        dongshan::security::audit(
++                            session->userName.empty() ? "unauthenticated" : session->userName,
++                            channel->getRemoteAddress(remoteAddress),
++                            "IPMI command=" + std::to_string(inMessage->getCommand()),
++                            outPayload->empty() ? 255U : static_cast<unsigned>(outPayload->front()));
++                    }
++                    catch (const std::exception&)
++                    {
++                        lg2::error("Persistent IPMI audit write failed");
++                    }
++                }
+                 std::shared_ptr<Message> outMessage =
+                     inMessage->createResponse(*outPayload);
+                 if (!outMessage)
+@@ -107,6 +127,14 @@
+ {
+     // Get the CommandID to map into the command table
+     auto command = inMessage->getCommand();
++    // Also invalidate already-open IPMI sessions when an administrator
++    // switches the account to a custom Redfish-only permission policy.
++    if (session && !session->userName.empty() &&
++        std::filesystem::exists("/var/lib/bmcweb/security-permissions/" + session->userName + ".json"))
++    {
++        outPayload = std::vector<uint8_t>{IPMI_CC_INSUFFICIENT_PRIVILEGE};
++        return;
++    }
+     if (inMessage->payloadType == PayloadType::IPMI)
+     {
+         // Process PayloadType::IPMI only if ipmi is enabled or for sessionless
+--- a/command/rakp12.cpp
++++ b/command/rakp12.cpp
+@@ -13,6 +13,7 @@
+ #include <algorithm>
+ #include <cstring>
+ #include <iomanip>
++#include <filesystem>
+ 
+ namespace command
+ {
+@@ -88,6 +89,11 @@
+     }
+ 
+     session->userName.assign(request->user_name, request->user_name_len);
++    if (std::filesystem::exists("/var/lib/bmcweb/security-permissions/" + session->userName + ".json"))
++    {
++        response->rmcpStatusCode = static_cast<uint8_t>(RAKP_ReturnCode::UNAUTH_NAME);
++        return outPayload;
++    }
+ 
+     // Update transaction time
+     session->updateLastTransactionTime();

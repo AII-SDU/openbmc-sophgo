@@ -1,0 +1,14 @@
+Subject: [PATCH] security_headers: add cross-origin and referrer policies
+
+Apply the missing browser security policies to every HTTP response.
+
+Upstream-Status: Inappropriate [platform policy]
+
+--- a/include/security_headers.hpp
++++ b/include/security_headers.hpp
+@@ -28,0 +29,5 @@
++    res.addHeader("Referrer-Policy", "no-referrer");
++    res.addHeader("X-Permitted-Cross-Domain-Policies", "none");
++    res.addHeader("Cross-Origin-Embedder-Policy", "require-corp");
++    res.addHeader("Cross-Origin-Opener-Policy", "same-origin");
++    res.addHeader("Cross-Origin-Resource-Policy", "same-origin");

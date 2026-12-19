@@ -1,0 +1,32 @@
+From: DongShan SG2042 contributors
+Subject: [PATCH] Expose protected configuration for the active SNMP Trap agent
+
+--- a/redfish-core/include/redfish.hpp
++++ b/redfish-core/include/redfish.hpp
+@@ -17,6 +17,7 @@
+ 
+ #include "account_service.hpp"
+ #include "dongshan_security_routes.hpp"
++#include "dongshan_snmp_routes.hpp"
+ #include "bios.hpp"
+ #include "cable.hpp"
+ #include "certificate_service.hpp"
+@@ -75,6 +76,7 @@
+         requestRoutesRoleCollection(app);
+         requestRoutesServiceRoot(app);
+         requestRoutesNetworkProtocol(app);
++        requestRoutesDongshanSnmp(app);
+         requestRoutesSession(app);
+         requestEthernetInterfacesRoutes(app);
+ #ifdef BMCWEB_ALLOW_DEPRECATED_POWER_THERMAL
+--- a/redfish-core/lib/network_protocol.hpp
++++ b/redfish-core/lib/network_protocol.hpp
+@@ -125,6 +125,8 @@
+         "/redfish/v1/Managers/bmc/NetworkProtocol";
+     asyncResp->res.jsonValue["Id"] = "NetworkProtocol";
+     asyncResp->res.jsonValue["Name"] = "Manager Network Protocol";
++    asyncResp->res.jsonValue["Oem"]["DongShan"]["SNMPTraps"]["@odata.id"] =
++        "/redfish/v1/Managers/bmc/NetworkProtocol/Oem/DongShan/SNMPTraps";
+     asyncResp->res.jsonValue["Description"] = "Manager Network Service";
+     asyncResp->res.jsonValue["Status"]["Health"] = "OK";
+     asyncResp->res.jsonValue["Status"]["HealthRollup"] = "OK";

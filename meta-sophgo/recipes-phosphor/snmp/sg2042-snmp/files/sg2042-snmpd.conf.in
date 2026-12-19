@@ -1,0 +1,21 @@
+# Installed by sg2042-snmp. Do not enable the upstream public/private examples.
+agentaddress udp:161,udp6:161
+master agentx
+agentXSocket unix:/run/sg2042-snmp/agentx
+agentXPerms 0600 0700 root root
+[snmp] persistentDir /var/lib/net-snmp
+sysDescr DongShan SG2042 BMC
+sysObjectID .@ROOT_DOTTED@
+sysServices 72
+authtrapenable 1
+
+view sg2042Read included .1.3.6.1.2.1.1
+view sg2042Read included .@ROOT_DOTTED@
+# Never grant remote access to USM/VACM, EXTEND commands, or arbitrary system settings.
+view sg2042Write included .@ROOT_DOTTED@.1.6
+view sg2042Write included .@ROOT_DOTTED@.1.7
+view sg2042Write included .@ROOT_DOTTED@.1.8
+
+# Default: no communities and no shared passwords. Provision an individual v3
+# authPriv user using sg2042-snmp-config user NAME ro|rw on the BMC console/SSH.
+includeDir /etc/snmp/sg2042.d

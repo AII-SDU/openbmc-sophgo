@@ -22,6 +22,7 @@ S = "${WORKDIR}/git"
 inherit allarch
 
 EXTRA_OENPM ?= ""
+NPM_INSTALL_FLAGS ?= "--prefer-offline --no-audit --fetch-retries=10 --fetch-retry-mintimeout=10000 --fetch-retry-maxtimeout=120000 --maxsockets=3"
 
 export CXX = "${BUILD_CXX}"
 export CC = "${BUILD_CC}"
@@ -36,7 +37,8 @@ do_compile[network] = "1"
 do_compile () {
     cd ${S}
     rm -rf node_modules
-    npm --loglevel info --proxy=${http_proxy} --https-proxy=${https_proxy} install
+    unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY
+    npm --loglevel info install ${NPM_INSTALL_FLAGS}
     npm run build ${EXTRA_OENPM}
 }
 do_install () {

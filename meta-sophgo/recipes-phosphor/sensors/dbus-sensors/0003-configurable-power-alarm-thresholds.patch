@@ -1,0 +1,323 @@
+From: DongShan SG2042 BMC
+Subject: [PATCH] PSU: persist and apply configurable power alarm thresholds
+
+Upstream-Status: Inappropriate [SG2042 platform policy]
+
+diff --git a/src/PSUSensor.cpp b/src/PSUSensor.cpp
+index 986fe5916..f4279eb13 100644
+--- a/src/PSUSensor.cpp
++++ b/src/PSUSensor.cpp
+@@ -44,7 +44,8 @@ PSUSensor::PSUSensor(const std::string& path, const std::string& objectType,
+                      const PowerState& powerState,
+                      const std::string& sensorUnits, unsigned int factor,
+                      double max, double min, double offset,
+-                     const std::string& label, size_t tSize, double pollRate) :
++                     const std::string& label, size_t tSize, double pollRate,
++                     const std::string& thresholdDirectory) :
+     Sensor(escapeName(sensorName), std::move(thresholdsIn), sensorConfiguration,
+            objectType, false, false, max, min, conn, powerState),
+     objServer(objectServer),
+@@ -69,6 +70,46 @@ PSUSensor::PSUSensor(const std::string& path, const std::string& objectType,
+ 
+     std::string dbusPath = sensorPathPrefix + unitPath + "/" + name;
+ 
++    // Only advertise editing for real power sensors with both configured
++    // upper thresholds. Do not invent output-power limits for other rails.
++    if (sensorUnits == sensor_paths::unitWatts)
++    {
++        const auto defaults = getPowerThresholds();
++        if (power_thresholds::valid(defaults, minValue, maxValue))
++        {
++            powerThresholdStore.emplace(thresholdDirectory, name,
++                                         configurationPath, label, minValue,
++                                         maxValue);
++            try
++            {
++                auto saved = powerThresholdStore->load();
++                if (saved)
++                {
++                    for (auto& threshold : thresholds)
++                    {
++                        if (threshold.direction != thresholds::Direction::HIGH)
++                        {
++                            continue;
++                        }
++                        if (threshold.level == thresholds::Level::WARNING)
++                        {
++                            threshold.value = saved->warning;
++                        }
++                        else if (threshold.level == thresholds::Level::CRITICAL)
++                        {
++                            threshold.value = saved->critical;
++                        }
++                    }
++                }
++            }
++            catch (const std::exception& error)
++            {
++                std::cerr << "Cannot restore power thresholds for " << name
++                          << ": " << error.what() << '\n';
++            }
++        }
++    }
++
+     sensorInterface = objectServer.add_interface(
+         dbusPath, "xyz.openbmc_project.Sensor.Value");
+ 
+@@ -91,9 +132,32 @@ PSUSensor::PSUSensor(const std::string& path, const std::string& objectType,
+         setInitialProperties(sensorUnits, label, tSize);
+     }
+ 
++    if (powerThresholdStore)
++    {
++        for (auto& threshold : thresholds)
++        {
++            if (threshold.direction == thresholds::Direction::HIGH)
++            {
++                threshold.hysteresis = std::min(threshold.hysteresis,
++                                                threshold.value * 0.01);
++            }
++        }
++    }
++
+     association = objectServer.add_interface(dbusPath, association::interface);
+ 
+     createInventoryAssoc(conn, association, configurationPath);
++
++    if (powerThresholdStore)
++    {
++        powerThresholdInterface = objectServer.add_interface(
++            dbusPath, power_thresholds::interface);
++        powerThresholdInterface->register_method(
++            "SetThresholds", [this](const std::map<std::string, double>& updates) {
++                setPowerThresholds(updates);
++            });
++        powerThresholdInterface->initialize();
++    }
+ }
+ 
+ PSUSensor::~PSUSensor()
+@@ -106,6 +170,129 @@ PSUSensor::~PSUSensor()
+         objServer.remove_interface(iface);
+     }
+     objServer.remove_interface(association);
++    objServer.remove_interface(powerThresholdInterface);
++}
++
++power_thresholds::Limits PSUSensor::getPowerThresholds() const
++{
++    power_thresholds::Limits limits{
++        std::numeric_limits<double>::quiet_NaN(),
++        std::numeric_limits<double>::quiet_NaN()};
++    for (const auto& threshold : thresholds)
++    {
++        if (threshold.direction != thresholds::Direction::HIGH)
++        {
++            continue;
++        }
++        if (threshold.level == thresholds::Level::WARNING)
++        {
++            limits.warning = threshold.value;
++        }
++        else if (threshold.level == thresholds::Level::CRITICAL)
++        {
++            limits.critical = threshold.value;
++        }
++    }
++    return limits;
++}
++
++void PSUSensor::setPowerThresholds(const std::map<std::string, double>& updates)
++{
++    if (!powerThresholdStore || updates.empty())
++    {
++        throw std::invalid_argument("No power threshold updates");
++    }
++    auto limits = getPowerThresholds();
++    for (const auto& [property, reading] : updates)
++    {
++        if (property == "WarningHigh")
++        {
++            limits.warning = reading;
++        }
++        else if (property == "CriticalHigh")
++        {
++            limits.critical = reading;
++        }
++        else
++        {
++            throw std::invalid_argument("Unsupported power threshold");
++        }
++    }
++    // Persist the complete validated pair before publishing any new value.
++    // Unlike the legacy best-effort EM writes, errors are returned to callers.
++    try
++    {
++        powerThresholdStore->save(limits);
++    }
++    catch (const std::invalid_argument&)
++    {
++        throw;
++    }
++    catch (const std::exception& error)
++    {
++        std::cerr << "Cannot save power thresholds: " << error.what() << '\n';
++        throw sdbusplus::exception::SdBusError(
++            EIO, "Cannot persist power thresholds");
++    }
++    applyingPowerThresholds = true;
++    for (auto& threshold : thresholds)
++    {
++        if (threshold.direction != thresholds::Direction::HIGH)
++        {
++            continue;
++        }
++        if (threshold.level == thresholds::Level::WARNING)
++        {
++            threshold.value = limits.warning;
++        }
++        else if (threshold.level == thresholds::Level::CRITICAL)
++        {
++            threshold.value = limits.critical;
++        }
++        threshold.hysteresis = std::min(hysteresisTrigger,
++                                        threshold.value * 0.01);
++    }
++    thresholds::updateThresholds(this);
++    applyingPowerThresholds = false;
++    // Re-evaluate through the normal sampling/power-state/alarm path.
++    value = std::numeric_limits<double>::quiet_NaN();
++}
++
++void PSUSensor::persistThresholdChange(thresholds::Threshold& threshold,
++                                      double request, size_t count,
++                                      const std::string& label)
++{
++    if (!powerThresholdStore)
++    {
++        Sensor::persistThresholdChange(threshold, request, count, label);
++        return;
++    }
++    if (applyingPowerThresholds)
++    {
++        return;
++    }
++    if (threshold.direction == thresholds::Direction::HIGH &&
++        (threshold.level == thresholds::Level::WARNING ||
++         threshold.level == thresholds::Level::CRITICAL))
++    {
++        auto limits = getPowerThresholds();
++        if (threshold.level == thresholds::Level::WARNING)
++        {
++            limits.warning = request;
++        }
++        else
++        {
++            limits.critical = request;
++        }
++        powerThresholdStore->save(limits);
++        threshold.hysteresis = std::min(hysteresisTrigger, request * 0.01);
++        return;
++    }
++    // Missing lower thresholds are deliberately not configurable or persisted.
++    if (!std::isnan(request))
++    {
++        throw std::invalid_argument("Unsupported power threshold");
++    }
+ }
+ 
+ void PSUSensor::setupRead(void)
+diff --git a/src/PSUSensor.hpp b/src/PSUSensor.hpp
+index 379b9d9a3..f56a02dd9 100644
+--- a/src/PSUSensor.hpp
++++ b/src/PSUSensor.hpp
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include "PowerThresholds.hpp"
+ #include "PwmSensor.hpp"
+ #include "Thresholds.hpp"
+ #include "sensor.hpp"
+@@ -8,7 +9,9 @@
+ #include <sdbusplus/asio/object_server.hpp>
+ 
+ #include <array>
++#include <map>
+ #include <memory>
++#include <optional>
+ #include <string>
+ #include <utility>
+ 
+@@ -23,7 +26,9 @@ class PSUSensor : public Sensor, public std::enable_shared_from_this<PSUSensor>
+               const std::string& sensorConfiguration,
+               const PowerState& powerState, const std::string& sensorUnits,
+               unsigned int factor, double max, double min, double offset,
+-              const std::string& label, size_t tSize, double pollRate);
++              const std::string& label, size_t tSize, double pollRate,
++              const std::string& thresholdDirectory =
++                  "/var/lib/dbus-sensors/power-thresholds");
+     ~PSUSensor() override;
+     void setupRead(void);
+ 
+@@ -39,6 +44,14 @@ class PSUSensor : public Sensor, public std::enable_shared_from_this<PSUSensor>
+     unsigned int sensorFactor;
+     double sensorOffset;
+     thresholds::ThresholdTimer thresholdTimer;
++    std::optional<power_thresholds::Store> powerThresholdStore;
++    std::shared_ptr<sdbusplus::asio::dbus_interface> powerThresholdInterface;
++    bool applyingPowerThresholds = false;
++    power_thresholds::Limits getPowerThresholds() const;
++    void setPowerThresholds(const std::map<std::string, double>& updates);
++    void persistThresholdChange(thresholds::Threshold& threshold,
++                                double request, size_t count,
++                                const std::string& label) override;
+     void restartRead();
+     void handleResponse(const boost::system::error_code& err, size_t bytesRead);
+     void checkThresholds(void) override;
+diff --git a/src/sensor.hpp b/src/sensor.hpp
+index d2ba8afdc..5bba7c929 100644
+--- a/src/sensor.hpp
++++ b/src/sensor.hpp
+@@ -78,6 +78,15 @@ struct Sensor
+     {}
+     virtual ~Sensor() = default;
+     virtual void checkThresholds(void) = 0;
++    virtual void persistThresholdChange(thresholds::Threshold& threshold,
++                                        double request, size_t count,
++                                        const std::string& label)
++    {
++        auto updated = threshold;
++        updated.value = request;
++        thresholds::persistThreshold(configurationPath, objectType, updated,
++                                     dbusConnection, count, label);
++    }
+     std::string name;
+     std::string configurationPath;
+     std::string objectType;
+@@ -302,11 +311,9 @@ struct Sensor
+             iface->register_property(
+                 level, threshold.value,
+                 [&, label, thresSize](const double& request, double& oldValue) {
++                persistThresholdChange(threshold, request, thresSize, label);
+                 oldValue = request; // todo, just let the config do this?
+                 threshold.value = request;
+-                thresholds::persistThreshold(configurationPath, objectType,
+-                                             threshold, dbusConnection,
+-                                             thresSize, label);
+                 // Invalidate previously remembered value,
+                 // so new thresholds will be checked during next update,
+                 // even if sensor reading remains unchanged.
+@@ -544,8 +551,12 @@ struct Sensor
+     // optional.
+     void fillMissingThresholds()
+     {
+-        for (thresholds::Threshold& thisThreshold : thresholds)
++        const size_t configuredCount = thresholds.size();
++        // Appending missing opposites must not invalidate the traversal.
++        thresholds.reserve(configuredCount * 2);
++        for (size_t index = 0; index < configuredCount; ++index)
+         {
++            const thresholds::Threshold thisThreshold = thresholds[index];
+             bool foundOpposite = false;
+             thresholds::Direction opposite = thresholds::Direction::HIGH;
+             if (thisThreshold.direction == thresholds::Direction::HIGH)

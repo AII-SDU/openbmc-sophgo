@@ -1,0 +1,215 @@
+Subject: [PATCH] dcmihandler: select an active platform power reading
+
+Read ordered groups of chassis and PSU power sensors. Return the first
+positive group so DCMI follows the same working sensor exposed by Redfish,
+without double-counting input and output power. A real all-zero state remains
+valid, while failure to read every configured sensor returns an error.
+
+Upstream-Status: Inappropriate [platform configuration]
+
+diff --git a/dcmihandler.cpp b/dcmihandler.cpp
+index 3fd976f8..8398ad20 100644
+--- a/dcmihandler.cpp
++++ b/dcmihandler.cpp
+@@ -15,6 +15,8 @@
+ #include <sdbusplus/bus.hpp>
+ #include <variant>
+ #include <xyz/openbmc_project/Common/error.hpp>
++#include <chrono>
++#include <limits>
+ 
+ using namespace phosphor::logging;
+ using InternalFailure =
+@@ -977,10 +979,10 @@ ipmi_ret_t getTempReadings(ipmi_netfn_t, ipmi_cmd_t, ipmi_request_t request,
+     return IPMI_CC_OK;
+ }
+ 
+-int64_t getPowerReading(sdbusplus::bus_t& bus)
++double getPowerReading(sdbusplus::bus_t& bus)
+ {
+     std::ifstream sensorFile(POWER_READING_SENSOR);
+-    std::string objectPath;
++    std::vector<std::vector<std::string>> pathGroups;
+     if (!sensorFile.is_open())
+     {
+         log<level::ERR>("Power reading configuration file not found",
+@@ -996,32 +998,111 @@ int64_t getPowerReading(sdbusplus::bus_t& bus)
+         elog<InternalFailure>();
+     }
+ 
+-    objectPath = data.value("path", "");
+-    if (objectPath.empty())
++    if (data.contains("path_groups") && data["path_groups"].is_array())
+     {
+-        log<level::ERR>("Power sensor D-Bus object path is empty",
++        for (const auto& group : data["path_groups"])
++        {
++            if (!group.is_array())
++            {
++                continue;
++            }
++            std::vector<std::string> paths;
++            for (const auto& path : group)
++            {
++                if (path.is_string() && !path.get<std::string>().empty())
++                {
++                    paths.emplace_back(path.get<std::string>());
++                }
++            }
++            if (!paths.empty())
++            {
++                pathGroups.emplace_back(std::move(paths));
++            }
++        }
++    }
++    else if (data.contains("paths") && data["paths"].is_array())
++    {
++        std::vector<std::string> paths;
++        for (const auto& path : data["paths"])
++        {
++            if (path.is_string() && !path.get<std::string>().empty())
++            {
++                paths.emplace_back(path.get<std::string>());
++            }
++        }
++        if (!paths.empty())
++        {
++            pathGroups.emplace_back(std::move(paths));
++        }
++    }
++    else
++    {
++        // Keep compatibility with the upstream single-sensor format.
++        const std::string path = data.value("path", "");
++        if (!path.empty())
++        {
++            pathGroups.push_back({path});
++        }
++    }
++
++    if (pathGroups.empty())
++    {
++        log<level::ERR>("No power sensor D-Bus object paths are configured",
+                         entry("POWER_SENSOR_FILE=%s", POWER_READING_SENSOR));
+         elog<InternalFailure>();
+     }
+ 
+-    // Return default value if failed to read from D-Bus object
+-    int64_t power = 0;
+-    try
++    bool haveReading = false;
++    for (const std::vector<std::string>& paths : pathGroups)
+     {
+-        auto service = ipmi::getService(bus, SENSOR_VALUE_INTF, objectPath);
++        double groupPower = 0;
++        bool haveGroupReading = false;
++        for (const std::string& objectPath : paths)
++        {
++            try
++            {
++                auto service =
++                    ipmi::getService(bus, SENSOR_VALUE_INTF, objectPath);
++                auto value = ipmi::getDbusProperty(
++                    bus, service, objectPath, SENSOR_VALUE_INTF,
++                    SENSOR_VALUE_PROP);
++                const double reading = std::get<double>(value);
++                if (std::isfinite(reading) && reading >= 0)
++                {
++                    groupPower += reading;
++                    haveGroupReading = true;
++                }
++            }
++            catch (const std::exception& e)
++            {
++                log<level::WARNING>("Failure to read configured power sensor",
++                                    entry("OBJECT_PATH=%s", objectPath.c_str()),
++                                    entry("INTERFACE=%s", SENSOR_VALUE_INTF),
++                                    entry("ERROR=%s", e.what()));
++            }
++        }
+ 
+-        // Read the sensor value and scale properties
+-        auto value = ipmi::getDbusProperty(
+-            bus, service, objectPath, SENSOR_VALUE_INTF, SENSOR_VALUE_PROP);
+-        power = std::get<double>(value);
++        if (haveGroupReading)
++        {
++            haveReading = true;
++            // The groups are ordered by preference.  A positive reading is
++            // authoritative; continue past a zero group so a working PSU
++            // output sensor can be used when its input sensor is stale.
++            if (groupPower > 0)
++            {
++                return groupPower;
++            }
++        }
+     }
+-    catch (const std::exception& e)
++
++    if (!haveReading)
+     {
+-        log<level::ERR>("Failure to read power value from D-Bus object",
+-                        entry("OBJECT_PATH=%s", objectPath.c_str()),
+-                        entry("INTERFACE=%s", SENSOR_VALUE_INTF));
++        log<level::ERR>("No configured power sensor could be read");
++        elog<InternalFailure>();
+     }
+-    return power;
++    // At least one configured sensor was readable and all values were zero,
++    // which is a valid reading when the host is powered off.
++    return 0;
+ }
+ 
+ ipmi_ret_t setDCMIConfParams(ipmi_netfn_t, ipmi_cmd_t, ipmi_request_t request,
+@@ -1180,7 +1261,7 @@ ipmi_ret_t getPowerReading(ipmi_netfn_t, ipmi_cmd_t, ipmi_request_t,
+         reinterpret_cast<dcmi::GetPowerReadingResponse*>(response);
+ 
+     sdbusplus::bus_t bus{ipmid_get_sd_bus_connection()};
+-    int64_t power = 0;
++    double power = 0;
+     try
+     {
+         power = getPowerReading(bus);
+@@ -1193,11 +1274,24 @@ ipmi_ret_t getPowerReading(ipmi_netfn_t, ipmi_cmd_t, ipmi_request_t,
+         return IPMI_CC_UNSPECIFIED_ERROR;
+     }
+ 
+-    // TODO: openbmc/openbmc#2819
+-    // Minimum, Maximum, Average power, TimeFrame, TimeStamp,
+-    // PowerReadingState readings need to be populated
+-    // after Telemetry changes.
+-    uint16_t totalPower = static_cast<uint16_t>(power);
++    if (!std::isfinite(power))
++    {
++        return IPMI_CC_UNSPECIFIED_ERROR;
++    }
++    const long long roundedPower = std::llround(power);
++    if (roundedPower < 0 ||
++        roundedPower > std::numeric_limits<uint16_t>::max())
++    {
++        return IPMI_CC_UNSPECIFIED_ERROR;
++    }
++
++    const uint16_t totalPower = static_cast<uint16_t>(roundedPower);
++    const auto now = std::chrono::system_clock::to_time_t(
++        std::chrono::system_clock::now());
++    responseData->timeStamp = static_cast<uint32_t>(now);
++    responseData->timeFrame = 1000;
++    // DCMI bit 6 indicates that power measurement is active.
++    responseData->powerReadingState = 0x40;
+     responseData->currentPower = totalPower;
+     responseData->minimumPower = totalPower;
+     responseData->maximumPower = totalPower;
+diff --git a/dcmihandler.hpp b/dcmihandler.hpp
+index 81c1e0bc..26e06eba 100644
+--- a/dcmihandler.hpp
++++ b/dcmihandler.hpp
+@@ -474,7 +474,7 @@ std::tuple<ResponseList, NumInstances>
+  *
+  *  @return total power reading
+  */
+-int64_t getPowerReading(sdbusplus::bus_t& bus);
++double getPowerReading(sdbusplus::bus_t& bus);
+ 
+ /** @struct GetPowerReadingRequest
+  *

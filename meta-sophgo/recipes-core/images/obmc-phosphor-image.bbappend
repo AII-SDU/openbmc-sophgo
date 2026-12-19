@@ -5,6 +5,7 @@ IMAGE_INSTALL:append = " \
         entity-manager \
         dbus-sensors \
         sophgo-fan-control \
+        sophgo-pcie-inventory \
         sophgo-gpio-control \
         sophgo-led-control \
         sophgo-cpld-monitor \
@@ -17,6 +18,8 @@ IMAGE_INSTALL:append = " \
         sophgo-phytool \
         phosphor-snmp \
         net-snmp \
+        net-snmp-server-snmpd \
+        sg2042-snmp \
         smbios-mdr \
         "
 

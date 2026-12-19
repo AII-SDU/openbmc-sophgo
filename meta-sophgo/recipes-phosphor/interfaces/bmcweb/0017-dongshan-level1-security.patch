@@ -1,0 +1,294 @@
+From: DongShan SG2042 contributors
+Subject: [PATCH] Implement Level 1 security policy and management audit
+
+--- a/include/sessions.hpp
++++ b/include/sessions.hpp
+@@ -40,6 +40,9 @@
+     PersistenceType persistence{PersistenceType::TIMEOUT};
+     bool cookieAuth = false;
+     bool isConfigureSelfOnly = false;
++    // Deliberately not serialized: a process/BMC restart always requires a new
++    // step-up verification. Login alone never grants this authorization.
++    std::optional<std::chrono::steady_clock::time_point> securityVerifiedAt{std::nullopt};
+ 
+     // There are two sources of truth for isConfigureSelfOnly:
+     //  1. When pamAuthenticateUser() returns PAM_NEW_AUTHTOK_REQD.
+--- a/redfish-core/include/privileges.hpp
++++ b/redfish-core/include/privileges.hpp
+@@ -16,6 +16,7 @@
+ #pragma once
+ 
+ #include "logging.hpp"
++#include "DongshanSecurity.hpp"
+ 
+ #include <boost/beast/http/verb.hpp>
+ #include <boost/container/flat_map.hpp>
+@@ -240,6 +241,26 @@
+     return noaccess;
+ }
+ 
++inline Privileges getEffectiveUserPrivileges(const std::string& role,
++                                             const std::string& username,
++                                             const std::filesystem::path& policyDirectory =
++                                                 dongshan::security::permissionDirectory)
++{
++    const Privileges base = getUserPrivileges(role);
++    try
++    {
++        const auto allowed = dongshan::security::loadPermissions(username, policyDirectory);
++        if (!allowed) { return base; }
++        Privileges mask;
++        for (const auto& name : *allowed) { mask.setSinglePrivilege(name); }
++        return base.intersection(mask);
++    }
++    catch (const std::exception&)
++    {
++        return Privileges{}; // Fail closed on malformed/unreadable policy.
++    }
++}
++
+ /**
+  * @brief The OperationMap represents the privileges required for a
+  * single entity (URI).  It maps from the allowable verbs to the
+--- a/http/routing.hpp
++++ b/http/routing.hpp
+@@ -1459,7 +1459,7 @@
+ 
+             // Get the user's privileges from the role
+             redfish::Privileges userPrivileges =
+-                redfish::getUserPrivileges(userRole);
++                redfish::getEffectiveUserPrivileges(userRole, req.session->username);
+ 
+             // Set isConfigureSelfOnly based on D-Bus results.  This
+             // ignores the results from both pamAuthenticateUser and the
+--- a/http/http_connection.hpp
++++ b/http/http_connection.hpp
+@@ -2,6 +2,7 @@
+ #include "bmcweb_config.h"
+ 
+ #include "authentication.hpp"
++#include "dongshan_security_http.hpp"
+ #include "http_response.hpp"
+ #include "http_utility.hpp"
+ #include "json_html_serializer.hpp"
+@@ -207,7 +208,7 @@
+         BMCWEB_LOG_INFO << "Request: "
+                         << " " << this << " HTTP/" << thisReq.version() / 10
+                         << "." << thisReq.version() % 10 << ' '
+-                        << thisReq.methodString() << " " << thisReq.target()
++                        << thisReq.methodString() << " " << thisReq.url
+                         << " " << thisReq.ipAddress.to_string();
+ 
+         res.isAliveHelper = [this]() -> bool { return isAlive(); };
+@@ -233,6 +234,11 @@
+             return;
+         }
+ #endif // BMCWEB_INSECURE_DISABLE_AUTHX
++        if (!dongshan::security::checkRequest(thisReq, res))
++        {
++            completeRequest(res);
++            return;
++        }
+         auto asyncResp = std::make_shared<bmcweb::AsyncResp>();
+         BMCWEB_LOG_DEBUG << "Setting completion handler";
+         asyncResp->res.setCompleteRequestHandler(
+@@ -308,6 +314,7 @@
+                         << res.resultInt() << " keepalive=" << keepAlive;
+ 
+         addSecurityHeaders(*req, res);
++        dongshan::security::auditRequest(*req, res);
+ 
+         crow::authentication::cleanupTempSession(*req);
+ 
+--- a/include/authentication.hpp
++++ b/include/authentication.hpp
+@@ -282,7 +282,7 @@
+     }
+ #endif
+     std::string_view authHeader = reqHeader["Authorization"];
+-    BMCWEB_LOG_DEBUG << "authHeader=" << authHeader;
++    // Authorization contains credentials/tokens; never log its contents.
+ 
+     if (sessionOut == nullptr && authMethodsConfig.sessionToken)
+     {
+--- a/src/webserver_main.cpp
++++ b/src/webserver_main.cpp
+@@ -63,7 +63,7 @@
+ 
+ static int run()
+ {
+-    crow::Logger::setLogLevel(crow::LogLevel::Debug);
++    crow::Logger::setLogLevel(crow::LogLevel::Info);
+ 
+     auto io = std::make_shared<boost::asio::io_context>();
+     App app(io);
+--- a/redfish-core/include/redfish.hpp
++++ b/redfish-core/include/redfish.hpp
+@@ -16,6 +16,7 @@
+ #pragma once
+ 
+ #include "account_service.hpp"
++#include "dongshan_security_routes.hpp"
+ #include "bios.hpp"
+ #include "cable.hpp"
+ #include "certificate_service.hpp"
+@@ -69,6 +70,7 @@
+     explicit RedfishService(App& app)
+     {
+         requestAccountServiceRoutes(app);
++        requestRoutesDongshanSecurity(app);
+         requestRoutesRoles(app);
+         requestRoutesRoleCollection(app);
+         requestRoutesServiceRoot(app);
+--- a/redfish-core/lib/account_service.hpp
++++ b/redfish-core/lib/account_service.hpp
+@@ -1309,6 +1309,8 @@
+     json["ServiceEnabled"] = true;
+     json["MaxPasswordLength"] = 20;
+     json["Accounts"]["@odata.id"] = "/redfish/v1/AccountService/Accounts";
++    json["Oem"]["DongShan"]["Security"]["@odata.id"] =
++        "/redfish/v1/AccountService/Oem/DongShan/Security";
+     json["Roles"]["@odata.id"] = "/redfish/v1/AccountService/Roles";
+     json["Oem"]["OpenBMC"]["@odata.type"] =
+         "#OemAccountService.v1_0_0.AccountService";
+@@ -1326,7 +1328,7 @@
+     // ConfigureManager can access then only display when the user has
+     // permissions ConfigureManager
+     Privileges effectiveUserPrivileges =
+-        redfish::getUserPrivileges(req.userRole);
++        redfish::getEffectiveUserPrivileges(req.userRole, req.session->username);
+ 
+     if (isOperationAllowedWithPrivileges({{"ConfigureManager"}},
+                                          effectiveUserPrivileges))
+@@ -1532,7 +1534,7 @@
+     asyncResp->res.jsonValue["Description"] = "BMC User Accounts";
+ 
+     Privileges effectiveUserPrivileges =
+-        redfish::getUserPrivileges(req.userRole);
++        redfish::getEffectiveUserPrivileges(req.userRole, req.session->username);
+ 
+     std::string thisUser;
+     if (req.session)
+@@ -1722,7 +1724,7 @@
+         // have permissions to modify other users, so re-run the auth
+         // check with the same permissions, minus ConfigureSelf.
+         Privileges effectiveUserPrivileges =
+-            redfish::getUserPrivileges(req.userRole);
++            redfish::getEffectiveUserPrivileges(req.userRole, req.session->username);
+         Privileges requiredPermissionsToChangeNonSelf = {"ConfigureUsers",
+                                                          "ConfigureManager"};
+         if (!effectiveUserPrivileges.isSupersetOf(
+@@ -1925,6 +1927,7 @@
+     std::optional<bool> enabled;
+     std::optional<std::string> roleId;
+     std::optional<bool> locked;
++    std::optional<std::vector<std::string>> accountTypes;
+ 
+     if (req.session == nullptr)
+     {
+@@ -1933,7 +1936,7 @@
+     }
+ 
+     Privileges effectiveUserPrivileges =
+-        redfish::getUserPrivileges(req.userRole);
++        redfish::getEffectiveUserPrivileges(req.userRole, req.session->username);
+     Privileges configureUsers = {"ConfigureUsers"};
+     bool userHasConfigureUsers =
+         effectiveUserPrivileges.isSupersetOf(configureUsers);
+@@ -1943,7 +1946,7 @@
+         if (!json_util::readJsonPatch(req, asyncResp->res, "UserName",
+                                       newUserName, "Password", password,
+                                       "RoleId", roleId, "Enabled", enabled,
+-                                      "Locked", locked))
++                                      "Locked", locked, "AccountTypes", accountTypes))
+         {
+             return;
+         }
+@@ -1965,6 +1968,43 @@
+         }
+     }
+ 
++    if (accountTypes)
++    {
++        // Treat protocol access as a separate transaction: no successful
++        // group change may be hidden behind a failure of another property.
++        if (newUserName || password || enabled || roleId || locked ||
++            username == req.session->username || username == "root" ||
++            accountTypes->empty())
++        {
++            messages::propertyValueFormatError(asyncResp->res, nlohmann::json(*accountTypes).dump(), "AccountTypes");
++            return;
++        }
++        std::vector<std::string> groups;
++        std::set<std::string> seen;
++        for (const auto& type : *accountTypes)
++        {
++            if (!seen.insert(type).second)
++            {
++                messages::propertyValueFormatError(asyncResp->res, nlohmann::json(*accountTypes).dump(), "AccountTypes");
++                return;
++            }
++            if (type == "Redfish" || type == "WebUI") { groups.emplace_back("redfish"); groups.emplace_back("web"); }
++            else if (type == "IPMI") { groups.emplace_back("ipmi"); }
++            else if (type == "ManagerConsole" || type == "HostConsole") { groups.emplace_back("ssh"); }
++            else { messages::propertyValueNotInList(asyncResp->res, type, "AccountTypes"); return; }
++        }
++        std::sort(groups.begin(), groups.end());
++        groups.erase(std::unique(groups.begin(), groups.end()), groups.end());
++        sdbusplus::asio::setProperty(*crow::connections::systemBus,
++            "xyz.openbmc_project.User.Manager", std::string(rootUserDbusPath) + username,
++            "xyz.openbmc_project.User.Attributes", "UserGroups", groups,
++            [asyncResp](const boost::system::error_code& ec) {
++                if (ec) { messages::internalError(asyncResp->res); return; }
++                asyncResp->res.result(boost::beast::http::status::no_content);
++            });
++        return;
++    }
++
+     // if user name is not provided in the patch method or if it
+     // matches the user name in the URI, then we are treating it as
+     // updating user properties other then username. If username
+--- a/redfish-core/lib/certificate_service.hpp
++++ b/redfish-core/lib/certificate_service.hpp
+@@ -416,7 +416,7 @@
+     // only ConfigureManager can access then only display when the user
+     // has permissions ConfigureManager
+     Privileges effectiveUserPrivileges =
+-        redfish::getUserPrivileges(req.userRole);
++        redfish::getEffectiveUserPrivileges(req.userRole, req.session->username);
+     if (isOperationAllowedWithPrivileges({{"ConfigureManager"}},
+                                          effectiveUserPrivileges))
+     {
+--- a/redfish-core/lib/redfish_sessions.hpp
++++ b/redfish-core/lib/redfish_sessions.hpp
+@@ -105,7 +105,7 @@
+         session->username != req.session->username)
+     {
+         Privileges effectiveUserPrivileges =
+-            redfish::getUserPrivileges(req.userRole);
++            redfish::getEffectiveUserPrivileges(req.userRole, req.session->username);
+ 
+         if (!effectiveUserPrivileges.isSupersetOf({"ConfigureUsers"}))
+         {
+--- a/redfish-core/lib/network_protocol.hpp
++++ b/redfish-core/lib/network_protocol.hpp
+@@ -167,7 +167,7 @@
+     });
+ 
+     Privileges effectiveUserPrivileges =
+-        redfish::getUserPrivileges(req.userRole);
++        redfish::getEffectiveUserPrivileges(req.userRole, req.session->username);
+ 
+     // /redfish/v1/Managers/bmc/NetworkProtocol/HTTPS/Certificates is
+     // something only ConfigureManager can access then only display when
+--- a/include/nbd_proxy.hpp
++++ b/include/nbd_proxy.hpp
+@@ -290,7 +290,7 @@
+ 
+             // Get the user privileges from the role
+             ::redfish::Privileges userPrivileges =
+-                ::redfish::getUserPrivileges(userRole);
++                ::redfish::getEffectiveUserPrivileges(userRole, conn.getUserName());
+ 
+             const ::redfish::Privileges requiredPrivileges{
+                 requiredPrivilegeString};

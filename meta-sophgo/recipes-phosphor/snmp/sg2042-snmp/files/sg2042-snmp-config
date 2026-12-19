@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 DongShan SG2042 contributors
+"""Local root-only provisioning; no passwords in argv, logs or image defaults."""
+import argparse
+import fcntl
+import getpass
+import ipaddress
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+
+CONFIG = Path("/etc/snmp/snmpd.conf")
+INCLUDES = Path("/etc/snmp/sg2042.d")
+STATE = Path("/var/lib/net-snmp/snmpd.conf")
+TEMPLATE = Path("/usr/share/sg2042-snmp/sg2042-snmpd.conf")
+
+
+def atomic_write(path, data, mode=0o600):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix=".sg2042-", dir=path.parent)
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "w") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(name, path)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+
+def username(value):
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,31}", value):
+        raise ValueError("Username must be 1-32 ASCII letters/digits/_/-, starting with a letter")
+    return value
+
+
+def secret(prompt):
+    if not sys.stdin.isatty():
+        raise ValueError("Provisioning requires an interactive terminal; passwords are never accepted in argv")
+    value = getpass.getpass(prompt)
+    if value != getpass.getpass("Confirm: "):
+        raise ValueError("Passwords do not match")
+    if not re.fullmatch(r"[A-Za-z0-9!@#$%&*_=+:,./?-]{12,64}", value):
+        raise ValueError("Use 12-64 characters: letters, digits or !@#$%&*_=+:,./?-")
+    return value
+
+
+def prepare():
+    INCLUDES.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(INCLUDES, 0o700)
+    STATE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(STATE.parent, 0o700)
+    template = TEMPLATE.read_text()
+    if CONFIG.exists() and CONFIG.read_text() != template:
+        previous = CONFIG.read_text()
+        # Preserve the old configuration, but do not keep insecure upstream
+        # communities active after an upgrade. Custom settings belong in .d/.
+        if not previous.startswith("# Installed by sg2042-snmp."):
+            backup = CONFIG.with_name("snmpd.conf.pre-sg2042")
+            if not backup.exists():
+                atomic_write(backup, previous)
+    atomic_write(CONFIG, template)
+    if STATE.exists():
+        os.chmod(STATE, 0o600)
+
+
+def service(*arguments):
+    subprocess.run(["systemctl", *arguments], check=True)
+
+
+def configured_users(exclude=None):
+    """Avoid collisions with Web Trap and other supported .d/ configuration."""
+    names = set()
+    for path in INCLUDES.glob("*.conf"):
+        if path == exclude:
+            continue
+        if path.is_symlink():
+            raise ValueError("Configuration includes must not be symbolic links")
+        for line in path.read_text().splitlines():
+            fields = shlex.split(line, comments=True)
+            if not fields:
+                continue
+            if fields[0] == "group" and len(fields) >= 4 and fields[2] == "usm":
+                names.add(fields[3])
+            elif fields[0] in ("createUser", "rouser", "rwuser") and len(fields) >= 2:
+                offset = 3 if fields[1] in ("-e", "-s") else 1
+                if len(fields) > offset:
+                    names.add(fields[offset])
+            elif fields[0] == "trapsess" and "-u" in fields:
+                offset = fields.index("-u") + 1
+                if len(fields) > offset:
+                    names.add(fields[offset])
+    return names
+
+
+def user(args):
+    name = username(args.name)
+    destination = INCLUDES / ("user-" + name + ".conf")
+    persistent = STATE.read_text() if STATE.exists() else ""
+    if destination.exists() or ('"' + name + '"') in persistent or name in configured_users():
+        raise ValueError("User already exists; use the SNMP USM tools to rotate/remove it, not duplicate createUser")
+    auth = secret("SNMPv3 SHA-256 authentication password: ")
+    privacy = secret("SNMPv3 AES privacy password (different from authentication): ")
+    if auth == privacy:
+        raise ValueError("Use distinct authentication and privacy passwords")
+    group = "sg2042_" + name
+    access = "sg2042Write" if args.role == "rw" else "none"
+    acl = (f"group {group} usm {name}\n"
+           f'access {group} "" usm priv exact sg2042Read {access} none\n')
+    service("stop", "snmpd.service")
+    try:
+        # snmpd serializes USM state at stop, so read AFTER stopping it.
+        persistent = STATE.read_text() if STATE.exists() else ""
+        atomic_write(STATE, persistent + f'\ncreateUser {name} SHA-256 "{auth}" AES "{privacy}"\n')
+        atomic_write(destination, acl)
+    finally:
+        service("start", "snmpd.service", "sg2042-snmp.service")
+    print("SNMPv3 authPriv user created. snmpd replaces createUser passphrases with localized keys at startup.")
+
+
+def legacy(args):
+    source = ipaddress.ip_network(args.source, strict=False)
+    if source.version != 4 or source.prefixlen == 0:
+        raise ValueError("Use a restricted IPv4 management subnet or a single host, not 0.0.0.0/0")
+    print("WARNING: SNMPv1/v2c sends community strings and telemetry without encryption; read-only compatibility mode.")
+    community = secret("Dedicated read-only legacy community: ")
+    atomic_write(INCLUDES / "legacy.conf",
+                 f"rocommunity {community} {source} -V sg2042Read\n")
+    service("restart", "snmpd.service")
+    service("start", "sg2042-snmp.service")
+
+
+def trap(args):
+    name = username(args.name)
+    address = ipaddress.ip_address(args.address)
+    if not 1 <= args.port <= 65535:
+        raise ValueError("Trap port must be in 1..65535")
+    destination = INCLUDES / "traps.conf"
+    if name in configured_users(exclude=destination):
+        raise ValueError("Use a dedicated Trap username, not an existing query or Web Trap user")
+    auth = secret("Trap receiver SHA-256 authentication password: ")
+    privacy = secret("Trap receiver AES privacy password: ")
+    if auth == privacy:
+        raise ValueError("Use distinct authentication and privacy passwords")
+    peer = f"udp:{address}:{args.port}" if address.version == 4 else f"udp6:[{address}]:{args.port}"
+    # Net-SNMP trapsess needs outbound credentials. Protect them with root-only
+    # ownership/mode; never copy this file into source control or test reports.
+    atomic_write(destination,
+                 f'createUser {name} SHA-256 "{auth}" AES "{privacy}"\n'
+                 f'trapsess -v 3 -l authPriv -u {name} -a SHA-256 -A "{auth}" '
+                 f'-x AES -X "{privacy}" {peer}\n')
+    service("restart", "snmpd.service")
+    service("start", "sg2042-snmp.service")
+    print("SNMPv3 Trap destination configured. The receiver must trust this BMC's engineID and user keys.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("prepare", help="Install the secure platform base config (also run by snmpd)")
+    user_parser = sub.add_parser("user", help="Provision a NEW SNMPv3 SHA-256/AES authPriv user")
+    user_parser.add_argument("name")
+    user_parser.add_argument("role", choices=("ro", "rw"))
+    legacy_parser = sub.add_parser("legacy", help="Explicitly enable read-only SNMPv1/v2c for one management subnet")
+    legacy_parser.add_argument("source", help="Management client address/CIDR")
+    sub.add_parser("disable-legacy", help="Remove the explicitly configured legacy community")
+    trap_parser = sub.add_parser("trap-v3", help="Configure an encrypted/authenticated Trap destination")
+    trap_parser.add_argument("address", help="Receiver IPv4/IPv6 address")
+    trap_parser.add_argument("name", help="Receiver SNMPv3 username")
+    trap_parser.add_argument("--port", type=int, default=162)
+    args = parser.parse_args()
+    if os.geteuid() != 0:
+        parser.error("Only local root may provision SNMP credentials/configuration")
+    os.umask(0o077)
+    try:
+        if args.command == "prepare":
+            # Do not take the provisioning lock: this also runs as ExecStartPre
+            # while the provisioning process is waiting for systemctl start.
+            prepare()
+            return
+        with open("/run/sg2042-snmp-config.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            prepare()
+            if args.command == "user":
+                user(args)
+            elif args.command == "legacy":
+                legacy(args)
+            elif args.command == "trap-v3":
+                trap(args)
+            else:
+                (INCLUDES / "legacy.conf").unlink(missing_ok=True)
+                service("restart", "snmpd.service")
+                service("start", "sg2042-snmp.service")
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        # Exception text must never contain a passphrase.
+        print(f"SNMP configuration failed: {error}", file=sys.stderr)
+        raise SystemExit(1) from None
+
+
+if __name__ == "__main__":
+    main()

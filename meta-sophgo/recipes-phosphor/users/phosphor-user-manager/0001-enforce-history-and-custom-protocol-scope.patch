@@ -1,0 +1,67 @@
+From: DongShan SG2042 contributors
+Subject: [PATCH] Implement Level 1 security policy and management audit
+
+--- a/user_mgr.cpp
++++ b/user_mgr.cpp
+@@ -41,6 +41,7 @@
+ #include <array>
+ #include <ctime>
+ #include <fstream>
++#include <filesystem>
+ #include <numeric>
+ #include <regex>
+ #include <span>
+@@ -343,6 +344,13 @@
+                          std::vector<std::string> groupNames, std::string priv,
+                          bool enabled)
+ {
++    // Stale masks are retained after deletion (fail closed). Explicitly remove
++    // the old mask before reusing a name for a different protocol/identity.
++    if (std::filesystem::exists("/var/lib/bmcweb/security-permissions/" + userName + ".json"))
++    {
++        elog<InvalidArgument>(Argument::ARGUMENT_NAME("UserName"),
++                              Argument::ARGUMENT_VALUE("Remove stale custom permissions before reuse"));
++    }
+     throwForInvalidPrivilege(priv);
+     throwForInvalidGroups(groupNames);
+     // All user management lock has to be based on /etc/shadow
+@@ -480,6 +488,12 @@
+ 
+ void UserMgr::renameUser(std::string userName, std::string newUserName)
+ {
++    if (std::filesystem::exists("/var/lib/bmcweb/security-permissions/" + userName + ".json") ||
++        std::filesystem::exists("/var/lib/bmcweb/security-permissions/" + newUserName + ".json"))
++    {
++        elog<InvalidArgument>(Argument::ARGUMENT_NAME("UserName"),
++                              Argument::ARGUMENT_VALUE("Remove custom permissions before rename"));
++    }
+     // All user management lock has to be based on /etc/shadow
+     // TODO  phosphor-user-manager#10 phosphor::user::shadow::Lock lock{};
+     throwForUserDoesNotExist(userName);
+@@ -518,6 +532,14 @@
+                                   std::vector<std::string> groupNames,
+                                   const std::string& priv)
+ {
++    if (std::filesystem::exists("/var/lib/bmcweb/security-permissions/" + userName + ".json") &&
++        std::any_of(groupNames.begin(), groupNames.end(), [](const auto& group) {
++            return group != "web" && group != "redfish";
++        }))
++    {
++        elog<InvalidArgument>(Argument::ARGUMENT_NAME("UserGroups"),
++                              Argument::ARGUMENT_VALUE("Custom permissions require Web/Redfish-only access"));
++    }
+     throwForInvalidPrivilege(priv);
+     throwForInvalidGroups(groupNames);
+     // All user management lock has to be based on /etc/shadow
+@@ -595,6 +617,11 @@
+ 
+ uint8_t UserMgr::rememberOldPasswordTimes(uint8_t value)
+ {
++    if (value < 5)
++    {
++        elog<InvalidArgument>(Argument::ARGUMENT_NAME("RememberOldPasswordTimes"),
++                              Argument::ARGUMENT_VALUE("Minimum password history is 5"));
++    }
+     if (value == AccountPolicyIface::rememberOldPasswordTimes())
+     {
+         return value;

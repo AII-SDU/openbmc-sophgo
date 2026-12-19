@@ -1,0 +1,66 @@
+Subject: [PATCH] item_updater: create associations after software inventory
+
+Publish active, functional, and updateable associations only after the target
+SoftwareInventory object exists.  This prevents ObjectMapper from dropping
+the association endpoint during startup and restores the Manager
+FirmwareVersion and ActiveSoftwareImage properties.
+
+Upstream-Status: Inappropriate [platform integration]
+
+diff --git a/item_updater.cpp b/item_updater.cpp
+index 2fdbc315..ef80543b 100644
+--- a/item_updater.cpp
++++ b/item_updater.cpp
+@@ -272,13 +272,6 @@ void ItemUpdater::processBMCImage()
+ 
+             auto path = fs::path(SOFTWARE_OBJPATH) / id;
+ 
+-            // Create functional association if this is the functional
+-            // version
+-            if (functional)
+-            {
+-                createFunctionalAssociation(path);
+-            }
+-
+             AssociationList associations = {};
+ 
+             if (activationState == server::Activation::Activations::Active)
+@@ -287,15 +280,8 @@ void ItemUpdater::processBMCImage()
+                 associations.emplace_back(std::make_tuple(
+                     ACTIVATION_FWD_ASSOCIATION, ACTIVATION_REV_ASSOCIATION,
+                     bmcInventoryPath));
+-
+-                // Create an active association since this image is active
+-                createActiveAssociation(path);
+             }
+ 
+-            // All updateable firmware components must expose the updateable
+-            // association.
+-            createUpdateableAssociation(path);
+-
+             // Create Version instance for this version.
+             auto versionPtr = std::make_unique<VersionClass>(
+                 bus, path, version, purpose, extendedVersion, flashId,
+@@ -319,6 +305,21 @@ void ItemUpdater::processBMCImage()
+                 id, std::make_unique<Activation>(
+                         bus, path, *this, id, activationState, associations)));
+ 
++            // Publish associations after their SoftwareInventory endpoint
++            // exists so ObjectMapper can resolve them reliably.
++            if (functional)
++            {
++                createFunctionalAssociation(path);
++            }
++            if (activationState == server::Activation::Activations::Active)
++            {
++                createActiveAssociation(path);
++            }
++
++            // All updateable firmware components must expose the updateable
++            // association.
++            createUpdateableAssociation(path);
++
+ #ifdef BMC_STATIC_DUAL_IMAGE
+             uint8_t priority;
+             if ((functional && (runningImageSlot == 0)) ||
+

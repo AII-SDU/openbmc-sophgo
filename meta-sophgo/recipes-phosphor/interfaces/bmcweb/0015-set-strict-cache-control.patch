@@ -1,0 +1,29 @@
+Subject: [PATCH] security_headers: disable response caching
+
+Use the cache policy required by the platform security baseline.  HSTS keeps
+the upstream preload directive because it is the stricter policy.
+
+Upstream-Status: Inappropriate [platform policy]
+
+--- a/include/security_headers.hpp
++++ b/include/security_headers.hpp
+@@ -19,7 +19,7 @@ inline void addSecurityHeaders(const crow::Request& req [[maybe_unused]],
+     res.addHeader(bf::x_frame_options, "DENY");
+ 
+     res.addHeader(bf::pragma, "no-cache");
+-    res.addHeader(bf::cache_control, "no-Store,no-Cache");
++    res.addHeader(bf::cache_control, "no-store, max-age=0");
+ 
+     res.addHeader("X-XSS-Protection", "1; "
+                                       "mode=block");
+--- a/http/websocket.hpp
++++ b/http/websocket.hpp
+@@ -132,7 +132,7 @@ class ConnectionImpl : public Connection,
+                                                     "includeSubdomains; "
+                                                     "preload");
+             m.insert(bf::pragma, "no-cache");
+-            m.insert(bf::cache_control, "no-Store,no-Cache");
++            m.insert(bf::cache_control, "no-store, max-age=0");
+             m.insert("Content-Security-Policy", "default-src 'self'");
+             m.insert("X-XSS-Protection", "1; "
+                                          "mode=block");

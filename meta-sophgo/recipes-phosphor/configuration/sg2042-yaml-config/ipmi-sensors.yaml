@@ -122,17 +122,17 @@
     path: /xyz/openbmc_project/sensors/fan_tach/PSU1_Fan_Speed_1
 
 
-22: &VOLTAGE_DEFAULTS
+22: &INPUT_VOLTAGE_DEFAULTS
   entityID: 0x13
   entityInstance: 22
   sensorType: 0x02
   path: /xyz/openbmc_project/sensors/voltage/PSU2_Input_Voltage
   sensorReadingType: 0x01
-  multiplierM: 18
+  multiplierM: 12
   offsetB: 0
   bExp: 0
   unit: xyz.openbmc_project.Sensor.Value.Unit.Volts
-  rExp: -2
+  rExp: -1
   serviceInterface: org.freedesktop.DBus.Properties
   readingType: readingData
   interfaces:
@@ -143,21 +143,21 @@
             type: double
 
 23:
-    <<: *VOLTAGE_DEFAULTS
+    <<: *INPUT_VOLTAGE_DEFAULTS
     entityInstance: 23
-    multiplierM: 18
-    rExp: -2
+    multiplierM: 12
+    rExp: -1
     path: /xyz/openbmc_project/sensors/voltage/PSU1_Input_Voltage
 
 24:
-    <<: *VOLTAGE_DEFAULTS
+    <<: *INPUT_VOLTAGE_DEFAULTS
     entityInstance: 24
     multiplierM: 18
     rExp: -2
     path: /xyz/openbmc_project/sensors/voltage/PSU2_Output_Voltage
 
 25:
-    <<: *VOLTAGE_DEFAULTS
+    <<: *INPUT_VOLTAGE_DEFAULTS
     entityInstance: 25
     multiplierM: 18
     rExp: -2
@@ -193,33 +193,33 @@
 
 
 
-27:
+28:
     <<: *power
-    entityInstance: 29
+    entityInstance: 28
     multiplierM: 80
     rExp: -1
     path: /xyz/openbmc_project/sensors/power/PSU2_Output_Power
 
-28:
+29:
     <<: *power
-    entityInstance: 30
+    entityInstance: 29
     multiplierM: 80
     rExp: -1
     path: /xyz/openbmc_project/sensors/power/PSU1_Output_Power
 
 
 
-29: &current
+30: &INPUT_CURRENT_DEFAULTS
     sensorType: 0x03
     path: /xyz/openbmc_project/sensors/current/PSU2_Input_Current
     entityID: 19
-    entityInstance: 31
+    entityInstance: 30
     sensorReadingType: 0x01
-    multiplierM: 80
+    multiplierM: 8
     offsetB: 0
     bExp: 0
     unit: xyz.openbmc_project.Sensor.Value.Unit.Amperes
-    rExp: 0
+    rExp: -2
     serviceInterface: org.freedesktop.DBus.Properties
     readingType: readingData
     interfaces:
@@ -229,21 +229,23 @@
             0xFF:
               type: double
 
-30:
-    <<: *current
-    entityInstance: 32
-    multiplierM: 80
+31:
+    <<: *INPUT_CURRENT_DEFAULTS
+    entityInstance: 31
+    multiplierM: 8
+    rExp: -2
     path: /xyz/openbmc_project/sensors/current/PSU1_Input_Current
 
-31:
-    <<: *current
-    entityInstance: 33
-    multiplierM: 80
+32:
+    <<: *INPUT_CURRENT_DEFAULTS
+    entityInstance: 32
+    multiplierM: 21
+    rExp: -2
     path: /xyz/openbmc_project/sensors/current/PSU2_Output_Current
 
-32:
-    <<: *current
-    entityInstance: 34
-    multiplierM: 80
+33:
+    <<: *INPUT_CURRENT_DEFAULTS
+    entityInstance: 33
+    multiplierM: 21
+    rExp: -2
     path: /xyz/openbmc_project/sensors/current/PSU1_Output_Current
-

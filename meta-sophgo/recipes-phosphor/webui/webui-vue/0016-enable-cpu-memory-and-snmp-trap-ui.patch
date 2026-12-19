@@ -1,0 +1,429 @@
+From: DongShan SG2042 contributors
+Subject: [PATCH] Restore CPU/DIMM inventory and configure active SNMP Trap receivers
+
+--- a/src/views/HardwareStatus/Inventory/Inventory.vue
++++ b/src/views/HardwareStatus/Inventory/Inventory.vue
+@@ -34,17 +34,9 @@
+     <!-- DIMM slot table -->
+     <table-dimm-slot ref="dimms" />
+ 
+-    <!-- Fans table -->
+-    <table-fans ref="fans" />
+-
+-    <!-- Power supplies table -->
+-    <table-power-supplies ref="powerSupply" />
+-
+     <!-- Processors table -->
+     <table-processors ref="processors" />
+ 
+-    <!-- Assembly table -->
+-    <table-assembly ref="assembly" />
+   </b-container>
+ </template>
+ 
+@@ -53,11 +45,11 @@
+ import ServiceIndicator from './InventoryServiceIndicator';
+ import TableSystem from './InventoryTableSystem';
+ // import TablePowerSupplies from './InventoryTablePowerSupplies';
+-// import TableDimmSlot from './InventoryTableDimmSlot';
++import TableDimmSlot from './InventoryTableDimmSlot';
+ // import TableFans from './InventoryTableFans';
+ import TableBmcManager from './InventoryTableBmcManager';
+ import TableChassis from './InventoryTableChassis';
+-// import TableProcessors from './InventoryTableProcessors';
++import TableProcessors from './InventoryTableProcessors';
+ // import TableAssembly from './InventoryTableAssembly';
+ import LoadingBarMixin from '@/components/Mixins/LoadingBarMixin';
+ import PageSection from '@/components/Global/PageSection';
+@@ -69,13 +61,13 @@
+   components: {
+     PageTitle,
+     ServiceIndicator,
+-    // TableDimmSlot,
++    TableDimmSlot,
+     // TablePowerSupplies,
+     TableSystem,
+     // TableFans,
+     TableBmcManager,
+     TableChassis,
+-    // TableProcessors,
++    TableProcessors,
+     // TableAssembly,
+     PageSection,
+     JumpLink: JumpLink16,
+@@ -108,12 +100,12 @@
+           href: '#chassis',
+           linkText: this.$t('pageInventory.chassis'),
+         },
+-        // {
+-        //   id: 'dimms',
+-        //   dataRef: 'dimms',
+-        //   href: '#dimms',
+-        //   linkText: this.$t('pageInventory.dimmSlot'),
+-        // },
++        {
++          id: 'dimms',
++          dataRef: 'dimms',
++          href: '#dimms',
++          linkText: this.$t('pageInventory.dimmSlot'),
++        },
+         // {
+         //   id: 'fans',
+         //   dataRef: 'fans',
+@@ -126,12 +118,12 @@
+         //   href: '#powerSupply',
+         //   linkText: this.$t('pageInventory.powerSupplies'),
+         // },
+-        // {
+-        //   id: 'processors',
+-        //   dataRef: 'processors',
+-        //   href: '#processors',
+-        //   linkText: this.$t('pageInventory.processors'),
+-        // },
++        {
++          id: 'processors',
++          dataRef: 'processors',
++          href: '#processors',
++          linkText: this.$t('pageInventory.processors'),
++        },
+         // {
+         //   id: 'assembly',
+         //   dataRef: 'assembly',
+@@ -158,14 +150,6 @@
+     const dimmSlotTablePromise = new Promise((resolve) => {
+       this.$root.$on('hardware-status-dimm-slot-complete', () => resolve());
+     });
+-    const fansTablePromise = new Promise((resolve) => {
+-      this.$root.$on('hardware-status-fans-complete', () => resolve());
+-    });
+-    const powerSuppliesTablePromise = new Promise((resolve) => {
+-      this.$root.$on('hardware-status-power-supplies-complete', () =>
+-        resolve()
+-      );
+-    });
+     const processorsTablePromise = new Promise((resolve) => {
+       this.$root.$on('hardware-status-processors-complete', () => resolve());
+     });
+@@ -175,21 +159,15 @@
+     const systemTablePromise = new Promise((resolve) => {
+       this.$root.$on('hardware-status-system-complete', () => resolve());
+     });
+-    const assemblyTablePromise = new Promise((resolve) => {
+-      this.$root.$on('hardware-status-assembly-complete', () => resolve());
+-    });
+     // Combine all child component Promises to indicate
+     // when page data load complete
+     Promise.all([
+       bmcManagerTablePromise,
+       chassisTablePromise,
+       dimmSlotTablePromise,
+-      fansTablePromise,
+-      powerSuppliesTablePromise,
+       processorsTablePromise,
+       serviceIndicatorPromise,
+       systemTablePromise,
+-      assemblyTablePromise,
+     ]).finally(() => this.endLoader());
+   },
+ };
+--- a/src/views/HardwareStatus/Inventory/InventoryTableProcessors.vue
++++ b/src/views/HardwareStatus/Inventory/InventoryTableProcessors.vue
+@@ -1,5 +1,15 @@
+ <template>
+   <page-section :section-title="$t('pageInventory.processors')">
++    <b-alert :show="loadError" variant="danger">
++      Processor inventory could not be read. Check the Redfish service and permissions.
++    </b-alert>
++    <b-alert :show="!isBusy && !loadError && !processors.length && !failedCount" variant="info">
++      No processor inventory has been reported by the host. Check the host SMBIOS inventory upload.
++      Missing information is not represented as a zero-core processor.
++    </b-alert>
++    <b-alert :show="!!failedCount" variant="warning">
++      {{ failedCount }} processor resource(s) could not be read; only available records are shown.
++    </b-alert>
+     <!-- Search -->
+     <b-row class="align-items-end">
+       <b-col sm="6" md="5" xl="4">
+@@ -195,6 +205,30 @@
+           tdClass: 'text-nowrap',
+         },
+         {
++          key: 'model',
++          label: this.$t('pageInventory.table.model'),
++          formatter: this.dataFormatter,
++          sortable: true,
++        },
++        {
++          key: 'totalCores',
++          label: this.$t('pageInventory.table.totalCores'),
++          formatter: this.dataFormatter,
++          sortable: true,
++        },
++        {
++          key: 'totalThreads',
++          label: this.$t('pageInventory.table.totalThreads'),
++          formatter: this.dataFormatter,
++          sortable: true,
++        },
++        {
++          key: 'statusState',
++          label: this.$t('pageInventory.table.statusState'),
++          formatter: this.dataFormatter,
++          sortable: true,
++        },
++        {
+           key: 'locationNumber',
+           label: this.$t('pageInventory.table.locationNumber'),
+           formatter: this.dataFormatter,
+@@ -213,6 +247,12 @@
+     };
+   },
+   computed: {
++    loadError() {
++      return this.$store.getters['processors/loadError'];
++    },
++    failedCount() {
++      return this.$store.getters['processors/failedCount'];
++    },
+     filteredRows() {
+       return this.searchFilter
+         ? this.searchTotalFilteredRows
+--- a/src/views/HardwareStatus/Inventory/InventoryTableDimmSlot.vue
++++ b/src/views/HardwareStatus/Inventory/InventoryTableDimmSlot.vue
+@@ -1,5 +1,15 @@
+ <template>
+   <page-section :section-title="$t('pageInventory.dimmSlot')">
++    <b-alert :show="loadError" variant="danger">
++      Memory inventory could not be read. Check the Redfish service and permissions.
++    </b-alert>
++    <b-alert :show="!isBusy && !loadError && !dimms.length && !failedCount" variant="info">
++      No DIMM inventory has been reported by the host. Check the host SMBIOS inventory upload.
++      Missing capacity is not represented as a real zero.
++    </b-alert>
++    <b-alert :show="!!failedCount" variant="warning">
++      {{ failedCount }} memory resource(s) could not be read; only available records are shown.
++    </b-alert>
+     <b-row class="align-items-end">
+       <b-col sm="6" md="5" xl="4">
+         <search
+@@ -90,6 +100,14 @@
+                 <dt>{{ $t('pageInventory.table.model') }}:</dt>
+                 <dd>{{ dataFormatter(item.model) }}</dd>
+               </dl>
++              <dl>
++                <dt>{{ $t('pageInventory.table.manufacturer') }}:</dt>
++                <dd>{{ dataFormatter(item.manufacturer) }}</dd>
++              </dl>
++              <dl>
++                <dt>Memory device type:</dt>
++                <dd>{{ dataFormatter(item.memoryDeviceType) }}</dd>
++              </dl>
+             </b-col>
+             <b-col sm="6" xl="6">
+               <dl>
+@@ -198,6 +216,30 @@
+           tdClass: 'text-nowrap',
+         },
+         {
++          key: 'capacityMiB',
++          label: this.$t('pageInventory.table.capacityMiB'),
++          formatter: this.dataFormatter,
++          sortable: true,
++        },
++        {
++          key: 'memoryDeviceType',
++          label: 'Memory device type',
++          formatter: this.dataFormatter,
++          sortable: true,
++        },
++        {
++          key: 'operatingSpeedMhz',
++          label: this.$t('pageInventory.table.operatingSpeedMhz') + ' (MHz)',
++          formatter: this.dataFormatter,
++          sortable: true,
++        },
++        {
++          key: 'statusState',
++          label: this.$t('pageInventory.table.statusState'),
++          formatter: this.dataFormatter,
++          sortable: true,
++        },
++        {
+           key: 'locationNumber',
+           label: this.$t('pageInventory.table.locationNumber'),
+           formatter: this.dataFormatter,
+@@ -214,6 +256,12 @@
+     };
+   },
+   computed: {
++    loadError() {
++      return this.$store.getters['memory/loadError'];
++    },
++    failedCount() {
++      return this.$store.getters['memory/failedCount'];
++    },
+     filteredRows() {
+       return this.searchFilter
+         ? this.searchTotalFilteredRows
+--- a/src/store/modules/HardwareStatus/ProcessorStore.js
++++ b/src/store/modules/HardwareStatus/ProcessorStore.js
+@@ -1,15 +1,24 @@
+ import api from '@/store/api';
+ import i18n from '@/i18n';
++import { loadInventoryCollection } from '@/views/HardwareStatus/Inventory/inventoryCollection';
+ 
+ const ProcessorStore = {
+   namespaced: true,
+   state: {
+     processors: [],
++    loadError: false,
++    failedCount: 0,
+   },
+   getters: {
+     processors: (state) => state.processors,
++    loadError: (state) => state.loadError,
++    failedCount: (state) => state.failedCount,
+   },
+   mutations: {
++    setLoadStatus: (state, { error = false, failedCount = 0 } = {}) => {
++      state.loadError = error;
++      state.failedCount = failedCount;
++    },
+     setProcessorsInfo: (state, data) => {
+       state.processors = data.map((processor) => {
+         const {
+@@ -62,17 +71,15 @@
+   },
+   actions: {
+     async getProcessorsInfo({ commit }) {
+-      return await api
+-        .get('/redfish/v1/Systems/system/Processors')
+-        .then(({ data: { Members = [] } }) =>
+-          Members.map((member) => api.get(member['@odata.id']))
+-        )
+-        .then((promises) => api.all(promises))
+-        .then((response) => {
+-          const data = response.map(({ data }) => data);
+-          commit('setProcessorsInfo', data);
+-        })
+-        .catch((error) => console.log(error));
++      commit('setLoadStatus');
++      commit('setProcessorsInfo', []);
++      try {
++        const result = await loadInventoryCollection(api, '/redfish/v1/Systems/system/Processors');
++        commit('setProcessorsInfo', result.items.map(({ data }) => data));
++        commit('setLoadStatus', { failedCount: result.failedCount });
++      } catch (_) {
++        commit('setLoadStatus', { error: true });
++      }
+     },
+     // Waiting for the following to be merged to test the Identify Led:
+     // https://gerrit.openbmc-project.xyz/c/openbmc/bmcweb/+/37045
+--- a/src/store/modules/HardwareStatus/MemoryStore.js
++++ b/src/store/modules/HardwareStatus/MemoryStore.js
+@@ -1,15 +1,24 @@
+ import api from '@/store/api';
+ import i18n from '@/i18n';
++import { loadInventoryCollection } from '@/views/HardwareStatus/Inventory/inventoryCollection';
+ 
+ const MemoryStore = {
+   namespaced: true,
+   state: {
+     dimms: [],
++    loadError: false,
++    failedCount: 0,
+   },
+   getters: {
+     dimms: (state) => state.dimms,
++    loadError: (state) => state.loadError,
++    failedCount: (state) => state.failedCount,
+   },
+   mutations: {
++    setLoadStatus: (state, { error = false, failedCount = 0 } = {}) => {
++      state.loadError = error;
++      state.failedCount = failedCount;
++    },
+     setMemoryInfo: (state, data) => {
+       state.dimms = data.map(({ data }) => {
+         const {
+@@ -26,6 +35,9 @@
+           SparePartNumber,
+           Description,
+           MemoryType,
++          MemoryDeviceType,
++          Manufacturer,
++          Model,
+           LocationIndicatorActive,
+           Location,
+         } = data;
+@@ -44,6 +56,9 @@
+           sparePartNumber: SparePartNumber,
+           description: Description,
+           memoryType: MemoryType,
++          memoryDeviceType: MemoryDeviceType,
++          manufacturer: Manufacturer,
++          model: Model,
+           identifyLed: LocationIndicatorActive,
+           uri: data['@odata.id'],
+           locationNumber: Location?.PartLocation?.ServiceLabel,
+@@ -53,14 +68,15 @@
+   },
+   actions: {
+     async getDimms({ commit }) {
+-      return await api
+-        .get('/redfish/v1/Systems/system/Memory')
+-        .then(({ data: { Members } }) => {
+-          const promises = Members.map((item) => api.get(item['@odata.id']));
+-          return api.all(promises);
+-        })
+-        .then((response) => commit('setMemoryInfo', response))
+-        .catch((error) => console.log(error));
++      commit('setLoadStatus');
++      commit('setMemoryInfo', []);
++      try {
++        const result = await loadInventoryCollection(api, '/redfish/v1/Systems/system/Memory');
++        commit('setMemoryInfo', result.items);
++        commit('setLoadStatus', { failedCount: result.failedCount });
++      } catch (_) {
++        commit('setLoadStatus', { error: true });
++      }
+     },
+     async updateIdentifyLedValue({ dispatch }, led) {
+       const uri = led.uri;
+--- a/src/router/routes.js
++++ b/src/router/routes.js
+@@ -22,6 +22,7 @@
+ import RebootBmc from '@/views/Operations/RebootBmc';
+ import Policies from '@/views/SecurityAndAccess/Policies';
+ import SecurityCenter from '@/views/SecurityAndAccess/SecurityCenter.vue';
++import SnmpTraps from '@/views/Settings/SnmpTraps.vue';
+ import KeyClear from '@/views/Operations/KeyClear';
+ import Sensors from '@/views/HardwareStatus/Sensors';
+ import SerialOverLan from '@/views/Operations/SerialOverLan';
+@@ -240,6 +241,12 @@
+         },
+       },
+       {
++        path: '/settings/snmp-traps',
++        name: 'snmp-traps',
++        component: SnmpTraps,
++        meta: { title: 'SNMP Trap destinations' },
++      },
++      {
+         path: '/settings/power-restore-policy',
+         name: 'power-restore-policy',
+         component: PowerRestorePolicy,
+--- a/src/components/AppNavigation/AppNavigationMixin.js
++++ b/src/components/AppNavigation/AppNavigationMixin.js
+@@ -129,6 +129,11 @@
+               route: '/settings/network',
+             },
+             {
++              id: 'snmp-traps',
++              label: 'SNMP Trap destinations',
++              route: '/settings/snmp-traps',
++            },
++            {
+               id: 'power-restore-policy',
+               label: this.$t('appNavigation.powerRestorePolicy'),
+               route: '/settings/power-restore-policy',

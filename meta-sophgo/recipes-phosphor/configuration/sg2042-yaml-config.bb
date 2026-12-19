@@ -7,6 +7,7 @@ inherit allarch
 SRC_URI = " \
     file://ipmi-sensors.yaml \
     file://ipmi-fru.yaml \
+    file://ipmi-inventory-sensors.yaml \
     "
 S = "${WORKDIR}"
 do_install:append() {
@@ -14,9 +15,12 @@ do_install:append() {
         ${D}${datadir}/${BPN}/ipmi-sensors.yaml
     install -m 0644 -D ipmi-fru.yaml \
         ${D}${datadir}/${BPN}/ipmi-fru-read.yaml
+    install -m 0644 -D ipmi-inventory-sensors.yaml \
+        ${D}${datadir}/${BPN}/ipmi-inventory-sensors.yaml
 }
 FILES:${PN}-dev = " \
                    ${datadir}/${BPN}/ipmi-sensors.yaml \
                    ${datadir}/${BPN}/ipmi-fru-read.yaml \
+                   ${datadir}/${BPN}/ipmi-inventory-sensors.yaml \
                   "
 ALLOW_EMPTY:${PN} = "1"

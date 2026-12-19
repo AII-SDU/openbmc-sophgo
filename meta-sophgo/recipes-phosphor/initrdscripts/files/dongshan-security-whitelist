@@ -1,0 +1,7 @@
+/etc/security/opasswd
+/etc/security/opasswd.old
+/etc/pam.d/common-password
+/var/lib/bmcweb/security-permissions
+/var/lib/dongshan-audit
+/etc/snmp/sg2042.d
+/var/lib/net-snmp

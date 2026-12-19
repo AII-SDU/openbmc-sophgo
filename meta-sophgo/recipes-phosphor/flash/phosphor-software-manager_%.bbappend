@@ -16,6 +16,7 @@ SRC_URI:append = " file://0003-sophgo-obmc-flash-host-bios-service.patch \
                    file://0006-sophgo-item_updater-cpp.patch \
                    file://0007-sophgo-item_updater-hpp.patch \
                    file://0008-sophgo-activation-cpp.patch \
+                   file://0009-create-software-associations-after-inventory.patch \
                  "
 
 SRC_URI += " \

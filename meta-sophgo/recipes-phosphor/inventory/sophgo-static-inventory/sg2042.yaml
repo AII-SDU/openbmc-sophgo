@@ -1,0 +1,31 @@
+events:
+  - name: Add DongShan SG2042 board inventory
+    description: >
+      Create the built-in board inventory independently of optional EEPROM
+      discovery so IPMI FRU device 0 is always readable.
+    type: startup
+    actions:
+      - name: createObjects
+        objs:
+          /system/board/DongShan_SG2042:
+            xyz.openbmc_project.Inventory.Item:
+              Present:
+                value: true
+                type: boolean
+              PrettyName:
+                value: "DongShan SG2042 BMC"
+                type: string
+            xyz.openbmc_project.Inventory.Decorator.Asset:
+              Manufacturer:
+                value: "SOPHGO"
+                type: string
+              Model:
+                value: "DongShan SG2042 BMC"
+                type: string
+              PartNumber:
+                value: "SG2042"
+                type: string
+              SerialNumber:
+                value: "N/A"
+                type: string
+            xyz.openbmc_project.Inventory.Item.Board: {}

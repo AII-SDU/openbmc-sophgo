@@ -1,6 +1,6 @@
 
 FILESEXTRAPATHS:append := ":${THISDIR}/${PN}"
-FILESEXTRAPATHS:prepend := "${THISDIR}/${PN}:"
+FILESEXTRAPATHS:prepend := "${THISDIR}/${PN}:${THISDIR}/${PN}/tests:"
 
 
 
@@ -17,6 +17,21 @@ SRC_URI:append = " file://0010-Cancel-asynchronous-reporting-of-fan-sata-and-hdd
 SRC_URI:append = " file://0011-update-network-UI.patch "
 SRC_URI:append = " file://0012-Add-SOL-log-export-function.patch "
 SRC_URI:append = " file://0013-Add-1684-board-temperature-display-function.patch "
+SRC_URI:append = " \
+    file://0014-add-power-alarm-threshold-editor.patch \
+    file://0015-dongshan-security-center.patch \
+    file://0016-enable-cpu-memory-and-snmp-trap-ui.patch \
+    file://0017-Add-PCIe-device-inventory.patch \
+    file://SnmpTraps.vue;subdir=git/src/views/Settings \
+    file://snmpTrapConfig.js;subdir=git/src/views/Settings \
+    file://inventoryCollection.js;subdir=git/src/views/HardwareStatus/Inventory \
+    file://SecurityCenter.vue;subdir=git/src/views/SecurityAndAccess \
+    file://SecurityReauthentication.vue;subdir=git/src/views/SecurityAndAccess \
+    file://securityReauthentication.js;subdir=git/src/views/SecurityAndAccess \
+    file://PowerThresholds.vue;subdir=git/src/views/ResourceManagement \
+    file://powerAlarmConfig.js;subdir=git/src/views/ResourceManagement \
+    file://PowerAlarmConfig.spec.js;subdir=git/tests/unit/ResourceManagement \
+"
 
 
 

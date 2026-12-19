@@ -1,0 +1,32 @@
+From 1c35bdbaf9604cd46baf6ed6ec5c9697d35ad63c Mon Sep 17 00:00:00 2001
+From: libing1202 <libing1202@outlook.com>
+Date: Thu, 24 Sep 2026 12:00:00 +0800
+Subject: [PATCH] redfish: fix PSU input and output power mapping
+
+The legacy Power schema maps PSU sensors containing "Input" to
+PowerOutputWatts and all other PSU power sensors to PowerInputWatts.  Reverse
+the condition so input and output PMBus readings are published under the
+matching Redfish properties.
+
+This is equivalent to the correction included by newer upstream bmcweb.
+
+Signed-off-by: libing1202 <libing1202@outlook.com>
+---
+ redfish-core/lib/sensors.hpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/redfish-core/lib/sensors.hpp b/redfish-core/lib/sensors.hpp
+index e40a90c..2d14bcc 100644
+--- a/redfish-core/lib/sensors.hpp
++++ b/redfish-core/lib/sensors.hpp
+@@ -829,7 +829,7 @@ inline void objectPropertiesToJson(
+             sensorJson["Name"] = "Chassis Power Control";
+             unit = "/PowerConsumedWatts"_json_pointer;
+         }
+-        else if (boost::ifind_first(sensorName, "input").empty())
++        else if (!boost::ifind_first(sensorName, "input").empty())
+         {
+             unit = "/PowerInputWatts"_json_pointer;
+         }
+-- 
+2.34.1
