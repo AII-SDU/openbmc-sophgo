@@ -63,3 +63,4 @@ do_add_files() {
 addtask do_add_files after do_unpack before do_patch
 
 
+SRC_URI:append = " file://0018-show-system-asset-tag.patch"

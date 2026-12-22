@@ -1,0 +1,42 @@
+Subject: [PATCH] Grant journal access only to unrestricted administrators
+
+Upstream-Status: Inappropriate [Dongshan platform policy]
+
+--- a/user_mgr.cpp
++++ b/user_mgr.cpp
+@@ -340,6 +340,19 @@
+     return allGroups;
+ }
+ 
++// Keep this OS-only group out of AllGroups and UserGroups. Both useradd
++// and usermod receive a complete -G list, so omission also revokes access.
++static void appendJournalGroup(std::string& groups, const std::string& userName,
++                               const std::string& priv)
++{
++    if (priv == "priv-admin" &&
++        !std::filesystem::exists("/var/lib/bmcweb/security-permissions/" +
++                                 userName + ".json"))
++    {
++        groups += ",systemd-journal";
++    }
++}
++
+ void UserMgr::createUser(std::string userName,
+                          std::vector<std::string> groupNames, std::string priv,
+                          bool enabled)
+@@ -371,6 +384,7 @@
+             groups += ",";
+         }
+         groups += priv;
++        appendJournalGroup(groups, userName, priv);
+     }
+     try
+     {
+@@ -571,6 +585,7 @@
+             groups += ",";
+         }
+         groups += priv;
++        appendJournalGroup(groups, userName, priv);
+     }
+     try
+     {

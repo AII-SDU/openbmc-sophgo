@@ -13,6 +13,7 @@ SRC_URI:append = " file://0000-sophgo-fru.patch "
 SRC_URI:append = " file://0001-sophgo-fru-utils-hpp-readFRUContents.patch "
 SRC_URI:append = " file://0002-sophgo-fru-device-readFRUContents.patch "
 SRC_URI:append = " file://0003-sophgo-fru-utils-cpp-readFRUContents.patch "
+SRC_URI:append = " file://0004-sg2042-asset-tag.patch "
 
 
 SRC_URI += " \

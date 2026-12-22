@@ -1,0 +1,6 @@
+[Unit]
+Description=Reconcile journal access after custom permission changes
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/dongshan-journal-access

@@ -1,0 +1,22 @@
+Subject: [PATCH] DCMI: report No Action on fixed-frequency CPUs
+
+Upstream-Status: Inappropriate [Dongshan platform policy]
+
+--- a/dcmihandler.cpp
++++ b/dcmihandler.cpp
+@@ -330,12 +330,9 @@
+         return IPMI_CC_UNSPECIFIED_ERROR;
+     }
+ 
+-    /*
+-     * Exception action if power limit is exceeded and cannot be controlled
+-     * with the correction time limit is hardcoded to Hard Power Off system
+-     * and log event to SEL.
+-     */
+-    constexpr auto exception = 0x01;
++    // Fixed-frequency CPUs do not enforce a power cap. Match Redfish
++    // LimitException = NoAction instead of advertising a hard power off.
++    constexpr auto exception = 0x00;
+     responseData->exceptionAction = exception;
+ 
+     responseData->powerLimit = static_cast<uint16_t>(pcapValue);

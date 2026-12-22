@@ -1,0 +1,30 @@
+#!/bin/sh
+# Only inspect local role members. Leave root and system accounts alone.
+set -efu
+permissions=/var/lib/bmcweb/security-permissions
+users=$(awk -F: '$1 ~ /^priv-(admin|operator|user)$/ {
+    count = split($4, names, ",")
+    for (i = 1; i <= count; i++)
+        if (names[i] != "" && names[i] != "root") print names[i]
+}' /etc/group)
+
+for user in $users; do
+    groups=$(id -nG "$user") || continue
+    case " $groups " in
+        *" systemd-journal "*) member=yes ;;
+        *) member=no ;;
+    esac
+    case " $groups " in
+        *" priv-admin "*)
+            if [ ! -e "$permissions/$user.json" ]; then
+                if [ "$member" = no ]; then
+                    /usr/sbin/usermod -a -G systemd-journal "$user"
+                fi
+                continue
+            fi
+            ;;
+    esac
+    if [ "$member" = yes ]; then
+        /usr/bin/gpasswd -d "$user" systemd-journal
+    fi
+done

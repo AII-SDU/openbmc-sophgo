@@ -1,0 +1,12 @@
+Subject: [PATCH] Allow the OpenBMC OEM blob transport on the host interface
+
+Upstream-Status: Inappropriate [SG2042 platform integration]
+
+--- a/host-ipmid-whitelist.conf
++++ b/host-ipmid-whitelist.conf
+@@ -48,4 +48,5 @@
+ 0x2C:0x06    //<Group Extension>:<Get Asset Tag>
+ 0x2C:0x07    //<Group Extension>:<Get Sensor Info>
+ 0x2C:0x10    //<Group Extension>:<Get Temperature Readings>
++0x2E:0x80    //<OpenBMC OEM>:<Blob Transfer>
+ 0x30:0x54    //<OEM>:<Write PCIe Topology Info>

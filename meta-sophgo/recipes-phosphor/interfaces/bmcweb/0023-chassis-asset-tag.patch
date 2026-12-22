@@ -1,0 +1,68 @@
+Subject: [PATCH] Allow Chassis PATCH on AssetTag providers
+
+Upstream-Status: Inappropriate [DongShan platform policy]
+
+--- a/redfish-core/lib/chassis.hpp
++++ b/redfish-core/lib/chassis.hpp
+@@ -468,6 +468,7 @@
+     {
+         return;
+     }
++    std::optional<std::string> assetTag;
+     std::optional<bool> locationIndicatorActive;
+     std::optional<std::string> indicatorLed;
+ 
+@@ -478,13 +479,14 @@
+ 
+     if (!json_util::readJsonPatch(
+             req, asyncResp->res, "LocationIndicatorActive",
+-            locationIndicatorActive, "IndicatorLED", indicatorLed))
++            locationIndicatorActive, "IndicatorLED", indicatorLed,
++            "AssetTag", assetTag))
+     {
+         return;
+     }
+ 
+     // TODO (Gunnar): Remove IndicatorLED after enough time has passed
+-    if (!locationIndicatorActive && !indicatorLed)
++    if (!locationIndicatorActive && !indicatorLed && !assetTag)
+     {
+         return; // delete this when we support more patch properties
+     }
+@@ -503,7 +505,7 @@
+ 
+     dbus::utility::getSubTree(
+         "/xyz/openbmc_project/inventory", 0, interfaces,
+-        [asyncResp, chassisId, locationIndicatorActive,
++        [asyncResp, chassisId, assetTag, locationIndicatorActive,
+          indicatorLed](const boost::system::error_code ec,
+                        const dbus::utility::MapperGetSubTreeResponse& subtree) {
+         if (ec)
+@@ -549,6 +551,27 @@
+                     indicatorChassis = true;
+                     break;
+                 }
++            }
++            if (assetTag)
++            {
++                constexpr std::string_view iface =
++                    "xyz.openbmc_project.Inventory.Decorator.AssetTag";
++                if (std::find(interfaces3.begin(), interfaces3.end(), iface) ==
++                    interfaces3.end())
++                {
++                    messages::propertyNotWritable(asyncResp->res, "AssetTag");
++                    return;
++                }
++                crow::connections::systemBus->async_method_call(
++                    [asyncResp](const boost::system::error_code& err) {
++                        if (err)
++                        {
++                            messages::internalError(asyncResp->res);
++                        }
++                    },
++                    connectionNames[0].first, path,
++                    "org.freedesktop.DBus.Properties", "Set", std::string(iface),
++                    "AssetTag", dbus::utility::DbusVariantType(*assetTag));
+             }
+             if (locationIndicatorActive)
+             {

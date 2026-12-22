@@ -1,0 +1,91 @@
+Subject: [PATCH] Edit and verify the system asset tag
+
+Upstream-Status: Inappropriate [DongShan platform policy]
+
+--- a/src/views/HardwareStatus/Inventory/InventoryTableSystem.vue
++++ b/src/views/HardwareStatus/Inventory/InventoryTableSystem.vue
+@@ -57,8 +57,21 @@
+                 <dd>{{ dataFormatter(item.model) }}</dd>
+                 <!-- Asset tag -->
+                 <dt>{{ $t('pageInventory.table.assetTag') }}:</dt>
+-                <dd class="mb-2">
+-                  {{ dataFormatter(item.assetTag) }}
++                <dd>
++                  <b-form inline @submit.prevent="saveAssetTag">
++                    <b-form-input
++                      v-model="assetTag"
++                      :aria-label="$t('pageInventory.table.assetTag')"
++                      data-test-id="system-asset-tag"
++                    />
++                    <b-button
++                      type="submit"
++                      variant="primary"
++                      :disabled="saving || assetTag === item.assetTag"
++                    >
++                      {{ $t('global.action.save') }}
++                    </b-button>
++                  </b-form>
+                 </dd>
+               </dl>
+             </b-col>
+@@ -164,6 +177,8 @@
+   data() {
+     return {
+       isBusy: true,
++      saving: false,
++      assetTag: '',
+       fields: [
+         {
+           key: 'expandRow',
+@@ -208,12 +223,24 @@
+   },
+   created() {
+     this.$store.dispatch('system/getSystem').finally(() => {
++      this.assetTag = this.systems[0]?.assetTag ?? '';
+       // Emit initial data fetch complete to parent component
+       this.$root.$emit('hardware-status-system-complete');
+       this.isBusy = false;
+     });
+   },
+   methods: {
++    async saveAssetTag() {
++      this.saving = true;
++      try {
++        await this.$store.dispatch('system/saveAssetTag', this.assetTag);
++        this.successToast(this.$t('pageInventory.toast.assetTagSaved'));
++      } catch {
++        this.errorToast(this.$t('pageInventory.toast.assetTagError'));
++      } finally {
++        this.saving = false;
++      }
++    },
+     toggleIdentifyLedSwitch(state) {
+       this.$store
+         .dispatch('system/changeIdentifyLedState', state)
+--- a/src/store/modules/HardwareStatus/SystemStore.js
++++ b/src/store/modules/HardwareStatus/SystemStore.js
+@@ -52,6 +52,13 @@
+         .then(({ data }) => commit('setSystemInfo', data))
+         .catch((error) => console.log(error));
+     },
++    async saveAssetTag({ commit }, assetTag) {
++      const uri = '/redfish/v1/Systems/system';
++      await api.patch(uri, { AssetTag: assetTag });
++      const { data } = await api.get(uri);
++      if (data.AssetTag !== assetTag) throw new Error('AssetTag mismatch');
++      commit('setSystemInfo', data);
++    },
+     async changeIdentifyLedState({ commit }, ledState) {
+       return await api
+         .patch('/redfish/v1/Systems/system', {
+--- a/src/locales/en-US.json
++++ b/src/locales/en-US.json
+@@ -479,6 +479,8 @@
+             "version": "Version"
+         },
+         "toast": {
++            "assetTagSaved": "Asset tag saved.",
++            "assetTagError": "Unable to save or verify the asset tag.",
+             "errorDisableIdentifyLed": "Error disabling Identify LED.",
+             "errorEnableIdentifyLed": "Error enabling Identify LED."
+         }

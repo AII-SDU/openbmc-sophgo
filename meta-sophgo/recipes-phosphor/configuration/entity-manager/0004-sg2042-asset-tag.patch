@@ -1,0 +1,47 @@
+Subject: [PATCH] Persist SG2042 asset tag separately from FRU probe results
+
+Upstream-Status: Inappropriate [DongShan platform policy]
+
+--- a/src/entity_manager.cpp
++++ b/src/entity_manager.cpp
+@@ -625,6 +625,40 @@
+                     createInterface(objServer, boardName, propName,
+                                     boardKeyOrig);
+ 
++                // This user setting is independent of the FRU probe cache.
++                if (propName == "xyz.openbmc_project.Inventory.Decorator.AssetTag" &&
++                    boardKey == "SG2042")
++                {
++                    const std::string file = "/var/lib/sg2042-asset-tag";
++                    std::string tag;
++                    std::ifstream input(file);
++                    std::getline(input, tag);
++                    iface->register_property(
++                        "AssetTag", tag,
++                        [file](const std::string& next, std::string& current) {
++                            if (next.find_first_of("\r\n") != std::string::npos)
++                            {
++                                return 0;
++                            }
++                            std::ofstream out(file + ".new");
++                            out << next;
++                            out.close();
++                            std::error_code ec;
++                            if (!out)
++                            {
++                                return 0;
++                            }
++                            std::filesystem::rename(file + ".new", file, ec);
++                            if (ec)
++                            {
++                                return 0;
++                            }
++                            current = next;
++                            return 1;
++                        });
++                    iface->initialize();
++                    continue;
++                }
+                 populateInterfaceFromJson(systemConfiguration,
+                                           jsonPointerPath + propName, iface,
+                                           propValue, objServer);

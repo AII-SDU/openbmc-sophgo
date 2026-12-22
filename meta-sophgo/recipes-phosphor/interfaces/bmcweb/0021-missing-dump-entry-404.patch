@@ -1,0 +1,16 @@
+Subject: [PATCH] Redfish: report a missing dump log entry as ResourceNotFound
+
+Upstream-Status: Pending
+
+--- a/redfish-core/lib/log_services.hpp
++++ b/redfish-core/lib/log_services.hpp
+@@ -634,8 +634,7 @@
+         }
+         if (!foundDumpEntry)
+         {
+-            BMCWEB_LOG_ERROR << "Can't find Dump Entry";
+-            messages::internalError(asyncResp->res);
++            messages::resourceNotFound(asyncResp->res, "LogEntry", entryID);
+             return;
+         }
+         },

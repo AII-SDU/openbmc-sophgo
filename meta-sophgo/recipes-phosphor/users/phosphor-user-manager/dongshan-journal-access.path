@@ -1,0 +1,6 @@
+[Unit]
+Description=Watch for changes to Dongshan account restrictions
+After=xyz.openbmc_project.User.Manager.service
+
+[Path]
+PathChanged=/var/lib/bmcweb/security-permissions

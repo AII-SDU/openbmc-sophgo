@@ -2,6 +2,7 @@ FILESEXTRAPATHS:prepend := "${THISDIR}/${PN}:"
 
 EXTRA_OEMESON:append= " \
     -Dredfish-dbus-log=enabled \
+    -Dredfish-dump-log=enabled \
     -Dhttp-body-limit=128 \
     "
 
@@ -24,6 +25,10 @@ SRC_URI:append = " \
     file://0017-dongshan-level1-security.patch \
     file://0018-snmp-trap-configuration.patch \
     file://0019-sophgo-use-pcie-inventory.patch \
+    file://0020-bmc-dump-attachment.patch \
+    file://0021-missing-dump-entry-404.patch \
+    file://0022-password-policy-400.patch \
+    file://0023-chassis-asset-tag.patch \
     file://DongshanSnmpTraps.hpp;subdir=git/include \
     file://dongshan_snmp_routes.hpp;subdir=git/redfish-core/lib \
     file://DongshanSecurity.hpp;subdir=git/include \

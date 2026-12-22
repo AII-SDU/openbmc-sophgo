@@ -542,6 +542,7 @@
             "Model": "$PRODUCT_PRODUCT_NAME",
             "SerialNumber": "$PRODUCT_SERIAL_NUMBER"
         },
+        "xyz.openbmc_project.Inventory.Decorator.AssetTag": {"AssetTag": ""},
         "xyz.openbmc_project.Inventory.Item.System": {}
     }
 ]

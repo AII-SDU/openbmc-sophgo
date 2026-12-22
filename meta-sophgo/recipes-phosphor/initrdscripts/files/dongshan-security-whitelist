@@ -5,3 +5,4 @@
 /var/lib/dongshan-audit
 /etc/snmp/sg2042.d
 /var/lib/net-snmp
+/var/lib/sg2042-asset-tag

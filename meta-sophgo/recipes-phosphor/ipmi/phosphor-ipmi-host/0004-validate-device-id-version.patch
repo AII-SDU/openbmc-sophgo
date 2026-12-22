@@ -1,0 +1,228 @@
+Subject: [PATCH] IPMI: validate active firmware revision before caching it
+
+Upstream-Status: Pending
+
+--- a/apphandler.cpp
++++ b/apphandler.cpp
+@@ -463,133 +463,82 @@
+ 
+ typedef struct
+ {
+-    char major;
+-    char minor;
++    uint8_t major;
++    uint8_t minor;
+     uint16_t d[2];
+ } Revision;
+ 
+-/* Currently supports the vx.x-x-[-x] and v1.x.x-x-[-x] format. It will     */
+-/* return -1 if not in those formats, this routine knows how to parse       */
+-/* version = v0.6-19-gf363f61-dirty                                         */
+-/*            ^ ^ ^^          ^                                             */
+-/*            | |  |----------|-- additional details                        */
+-/*            | |---------------- Minor                                     */
+-/*            |------------------ Major                                     */
+-/* and version = v1.99.10-113-g65edf7d-r3-0-g9e4f715                        */
+-/*                ^ ^  ^^ ^                                                 */
+-/*                | |  |--|---------- additional details                    */
+-/*                | |---------------- Minor                                 */
+-/*                |------------------ Major                                 */
+-/* Additional details : If the option group exists it will force Auxiliary  */
+-/* Firmware Revision Information 4th byte to 1 indicating the build was     */
+-/* derived with additional edits                                            */
++// Accept [vV]major.minor[.aux][-git-description]. Older tags use
++// major.minor-aux-gHASH. Preserve the hexadecimal, big-endian auxiliary
++// field and the final byte indicating additional build information.
+ int convertVersion(std::string_view s, Revision& rev)
+ {
+-    std::string_view token;
+-    uint16_t commits;
+-
+-    auto location = s.find_first_of('v');
+-    if (location != std::string::npos)
+-    {
+-        s = s.substr(location + 1);
+-    }
+-
+-    if (!s.empty())
+-    {
+-        location = s.find_first_of(".");
+-        if (location != std::string::npos)
+-        {
+-            std::string_view majorView = s.substr(0, location);
+-            auto [ptr, ec]{
+-                std::from_chars(majorView.begin(), majorView.end(), rev.major)};
+-            if (ec != std::errc())
+-            {
+-                throw std::runtime_error(
+-                    "failed to convert major string to uint8_t: " +
+-                    std::make_error_code(ec).message());
+-            }
+-            if (ptr != majorView.begin() + majorView.size())
+-            {
+-                throw std::runtime_error(
+-                    "converted invalid characters in major string");
+-            }
+-            token = s.substr(location + 1);
+-        }
+-
+-        if (!token.empty())
+-        {
+-            location = token.find_first_of(".-");
+-            if (location != std::string::npos)
+-            {
+-                std::string_view minorView = token.substr(0, location);
+-                auto [ptr, ec]{std::from_chars(minorView.begin(),
+-                                               minorView.end(), rev.minor)};
+-                if (ec != std::errc())
+-                {
+-                    throw std::runtime_error(
+-                        "failed to convert minor string to uint8_t: " +
+-                        std::make_error_code(ec).message());
+-                }
+-                if (ptr != minorView.begin() + minorView.size())
+-                {
+-                    throw std::runtime_error(
+-                        "converted invalid characters in minor string");
+-                }
+-                token = token.substr(location + 1);
+-            }
+-        }
+-
+-        // Capture the number of commits on top of the minor tag.
+-        // I'm using BE format like the ipmi spec asked for
+-        location = token.find_first_of(".-");
+-        if (!token.empty())
+-        {
+-            std::string_view commitView = token.substr(0, location);
+-            auto [ptr, ec]{std::from_chars(commitView.begin(), commitView.end(),
+-                                           commits, 16)};
+-            if (ec != std::errc())
+-            {
+-                throw std::runtime_error(
+-                    "failed to convert commit string to uint16_t: " +
+-                    std::make_error_code(ec).message());
+-            }
+-            if (ptr != commitView.begin() + commitView.size())
+-            {
+-                throw std::runtime_error(
+-                    "converted invalid characters in commit string");
+-            }
+-            rev.d[0] = (commits >> 8) | (commits << 8);
+-
+-            // commit number we skip
+-            location = token.find_first_of(".-");
+-            if (location != std::string::npos)
+-            {
+-                token = token.substr(location + 1);
+-            }
+-        }
+-        else
+-        {
+-            rev.d[0] = 0;
+-        }
+-
+-        if (location != std::string::npos)
+-        {
+-            token = token.substr(location + 1);
+-        }
+-
+-        // Any value of the optional parameter forces it to 1
+-        location = token.find_first_of(".-");
+-        if (location != std::string::npos)
+-        {
+-            token = token.substr(location + 1);
+-        }
+-        commits = (!token.empty()) ? 1 : 0;
+-
+-        // We do this operation to get this displayed in least significant bytes
+-        // of ipmitool device id command.
+-        rev.d[1] = (commits >> 8) | (commits << 8);
+-    }
+-
++    if (!s.empty() && (s.front() == 'v' || s.front() == 'V'))
++    {
++        s.remove_prefix(1);
++    }
++
++    auto parseNumber = [](std::string_view field, uint16_t& value, int base) {
++        if (field.empty())
++        {
++            return false;
++        }
++        const char* end = field.data() + field.size();
++        auto [ptr, ec] = std::from_chars(field.data(), end, value, base);
++        return ec == std::errc{} && ptr == end;
++    };
++
++    uint16_t majorValue = 0;
++    uint16_t minorValue = 0;
++    uint16_t aux = 0;
++    auto dot = s.find('.');
++    if (dot == s.npos || !parseNumber(s.substr(0, dot), majorValue, 10) ||
++        majorValue > 127)
++    {
++        return -1;
++    }
++    s.remove_prefix(dot + 1);
++    auto sep = s.find_first_of(".-");
++    if (!parseNumber(s.substr(0, sep), minorValue, 10) || minorValue > 99)
++    {
++        return -1;
++    }
++
++    bool extra = false;
++    if (sep != s.npos)
++    {
++        bool legacy = s[sep] == '-';
++        s.remove_prefix(sep + 1);
++        auto dash = s.find('-');
++        auto field = s.substr(0, dash);
++        if (legacy && (field == "dev" || field == "dirty"))
++        {
++            extra = true;
++        }
++        else if (!parseNumber(field, aux, 16))
++        {
++            return -1;
++        }
++        if (dash != s.npos)
++        {
++            auto suffix = s.substr(dash + 1);
++            constexpr std::string_view allowed =
++                "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-";
++            if (suffix.empty() || suffix.front() == '-' || suffix.back() == '-' ||
++                suffix.find("--") != s.npos ||
++                suffix.find_first_not_of(allowed) != s.npos)
++            {
++                return -1;
++            }
++            extra = true;
++        }
++    }
++
++    // Commit only fully validated values. Bit 7 is reserved for availability.
++    rev.major = static_cast<uint8_t>(majorValue);
++    rev.minor = static_cast<uint8_t>(minorValue);
++    rev.d[0] = htons(aux);
++    rev.d[1] = htons(extra ? 1 : 0);
+     return 0;
+ }
+ 
+@@ -652,7 +601,7 @@
+             log<level::ERR>(e.what());
+         }
+ 
+-        if (r >= 0)
++        if (r == 0)
+         {
+             // bit7 identifies if the device is available
+             // 0=normal operation
+@@ -662,7 +611,6 @@
+             // and initialize later.
+             devId.fw[0] = rev.major & ipmiDevIdFw1Mask;
+ 
+-            rev.minor = (rev.minor > 99 ? 99 : rev.minor);
+             devId.fw[1] = rev.minor % 10 + (rev.minor / 10) * 16;
+             std::memcpy(&devId.aux, rev.d, 4);
+             haveBMCVersion = true;

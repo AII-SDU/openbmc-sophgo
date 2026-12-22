@@ -1,0 +1,205 @@
+Subject: [PATCH] Publish RISC-V CPU status and decode extended DIMM sizes
+
+Upstream-Status: Inappropriate [SG2042 platform integration]
+
+--- a/include/cpu.hpp
++++ b/include/cpu.hpp
+@@ -24,6 +24,7 @@
+ #include <xyz/openbmc_project/Inventory/Decorator/Revision/server.hpp>
+ #include <xyz/openbmc_project/Inventory/Item/Cpu/server.hpp>
+ #include <xyz/openbmc_project/Inventory/Item/server.hpp>
++#include <xyz/openbmc_project/State/Decorator/OperationalStatus/server.hpp>
+ 
+ namespace phosphor
+ {
+@@ -31,6 +32,8 @@
+ namespace smbios
+ {
+ 
++using cpuStatus =
++    sdbusplus::xyz::openbmc_project::State::Decorator::server::OperationalStatus;
+ using rev =
+     sdbusplus::xyz::openbmc_project::Inventory::Decorator::server::Revision;
+ using asset =
+@@ -83,8 +86,8 @@
+ 
+ // Definition follow smbios spec DSP0134 3.1.1
+ static const std::map<uint16_t, const char*> family2Table = {
+-    {0x100, "ARMv7"}, {0x101, "ARMv8"}, {0x118, "ARM"}, {0x119, "StrongARM"}
+-
++    {0x100, "ARMv7"}, {0x101, "ARMv8"}, {0x118, "ARM"}, {0x119, "StrongARM"},
++    {0x0200, "RISC-V RV32"}, {0x0201, "RISC-V RV64"}, {0x0202, "RISC-V RV128"}
+ };
+ 
+ // Definition follow smbios spec DSP0134 3.0.0
+@@ -108,7 +111,7 @@
+ 
+ class Cpu :
+     sdbusplus::server::object_t<processor, asset, location, connector, rev,
+-                                Item, association>
++                                Item, association, cpuStatus>
+ {
+   public:
+     Cpu() = delete;
+@@ -121,7 +124,7 @@
+     Cpu(sdbusplus::bus_t& bus, const std::string& objPath, const uint8_t& cpuId,
+         uint8_t* smbiosTableStorage, const std::string& motherboard) :
+         sdbusplus::server::object_t<processor, asset, location, connector, rev,
+-                                    Item, association>(bus, objPath.c_str()),
++                                    Item, association, cpuStatus>(bus, objPath.c_str()),
+         cpuNum(cpuId), storage(smbiosTableStorage), motherboardPath(motherboard)
+     {
+         infoUpdate();
+--- a/src/cpu.cpp
++++ b/src/cpu.cpp
+@@ -152,9 +152,11 @@
+     {
+         // Don't attempt to fill in any other details if the CPU is not present.
+         present(false);
++        functional(false);
+         return;
+     }
+     present(true);
++    functional(true);
+ 
+     // this class is for type CPU  //offset 5h
+     family(cpuInfo->family, cpuInfo->family2); // offset 6h and 28h
+--- a/include/smbios_mdrv2.hpp
++++ b/include/smbios_mdrv2.hpp
+@@ -167,8 +167,9 @@
+ static constexpr const char* systemPath =
+     "/xyz/openbmc_project/inventory/system/chassis/motherboard/bios";
+ 
+-constexpr std::array<SMBIOSVersion, 3> supportedSMBIOSVersions{
+-    SMBIOSVersion{3, 2}, SMBIOSVersion{3, 3}, SMBIOSVersion{3, 5}};
++constexpr std::array<SMBIOSVersion, 6> supportedSMBIOSVersions{
++    SMBIOSVersion{3, 0}, SMBIOSVersion{3, 2}, SMBIOSVersion{3, 3},
++    SMBIOSVersion{3, 4}, SMBIOSVersion{3, 5}, SMBIOSVersion{3, 6}};
+ 
+ typedef enum
+ {
+--- a/include/dimm.hpp
++++ b/include/dimm.hpp
+@@ -118,7 +118,7 @@
+     std::string motherboardPath;
+ 
+     void dimmSize(const uint16_t size);
+-    void dimmSizeExt(const size_t size);
++    void dimmSizeExt(uint32_t size);
+     void dimmDeviceLocator(const uint8_t bankLocatorPositionNum,
+                            const uint8_t deviceLocatorPositionNum,
+                            const uint8_t structLen, uint8_t* dataIn);
+@@ -155,7 +155,7 @@
+     uint8_t assetTag;
+     uint8_t partNum;
+     uint8_t attributes;
+-    size_t extendedSize;
++    uint32_t extendedSize;
+     uint16_t confClockSpeed;
+     uint16_t minimumVoltage;
+     uint16_t maximumVoltage;
+--- a/src/dimm.cpp
++++ b/src/dimm.cpp
+@@ -19,6 +19,7 @@
+ #include "mdrv2.hpp"
+ 
+ #include <boost/algorithm/string.hpp>
++#include <limits>
+ #include <phosphor-logging/elog-errors.hpp>
+ 
+ namespace phosphor
+@@ -160,10 +161,18 @@
+     memorySizeInKB(result);
+ }
+ 
+-void Dimm::dimmSizeExt(size_t size)
+-{
+-    size = size * dimmSizeUnit;
+-    memorySizeInKB(size);
++void Dimm::dimmSizeExt(uint32_t size)
++{
++    // DSP0134 Type 17 uses bits 30:0 in MiB. The D-Bus setter takes size_t.
++    const uint64_t kib = static_cast<uint64_t>(size & 0x7fffffffU) * dimmSizeUnit;
++    if (kib > std::numeric_limits<size_t>::max())
++    {
++        phosphor::logging::log<phosphor::logging::level::ERR>(
++            "DIMM capacity exceeds MemorySizeInKB range");
++        memorySizeInKB(0);
++        return;
++    }
++    memorySizeInKB(static_cast<size_t>(kib));
+ }
+ 
+ size_t Dimm::memorySizeInKB(size_t value)
+--- a/src/smbios-ipmi-blobs/handler.cpp
++++ b/src/smbios-ipmi-blobs/handler.cpp
+@@ -190,7 +190,7 @@
+     /* Clear the commit_error bit. */
+     blobPtr->state &= ~blobs::StateFlags::commit_error;
+ 
+-    MDRSMBIOSHeader mdrHdr;
++    MDRSMBIOSHeader mdrHdr{};
+     mdrHdr.mdrType = mdrTypeII;
+     mdrHdr.timestamp = std::time(nullptr);
+     mdrHdr.dataSize = blobPtr->buffer.size();
+@@ -223,6 +223,8 @@
+                          sizeof(MDRSMBIOSHeader));
+         smbiosFile.write(reinterpret_cast<char*>(blobPtr->buffer.data()),
+                          mdrHdr.dataSize);
++        // Sync reopens this file, including for small buffered writes.
++        smbiosFile.close();
+         blobPtr->state |= blobs::StateFlags::committing;
+     }
+     catch (const std::ofstream::failure& e)
+--- a/src/mdrv2.cpp
++++ b/src/mdrv2.cpp
+@@ -24,6 +24,7 @@
+ #include <sdbusplus/exception.hpp>
+ #include <xyz/openbmc_project/Smbios/MDR_V2/error.hpp>
+ 
++#include <cstring>
+ #include <fstream>
+ 
+ namespace phosphor
+@@ -242,14 +243,12 @@
+         return false;
+     }
+     fileLength -= sizeof(MDRSMBIOSHeader);
+-    if (fileLength < mdrHdr->dataSize)
+-    {
+-        smbiosFile.read(reinterpret_cast<char*>(data), fileLength);
+-    }
+-    else
+-    {
+-        smbiosFile.read(reinterpret_cast<char*>(data), mdrHdr->dataSize);
+-    }
++    if (fileLength < mdrHdr->dataSize ||
++        !smbiosFile.read(reinterpret_cast<char*>(data), mdrHdr->dataSize))
++    {
++        return false;
++    }
++    std::memset(data + mdrHdr->dataSize, 0, smbiosTableStorageSize - mdrHdr->dataSize);
+     smbiosFile.close();
+     return true;
+ }
+@@ -683,6 +682,20 @@
+         return false;
+     }
+ 
++    // A packed /smbios blob may start with a 3.x entry point. The
++    // physical address belongs to the host, never dereference it here.
++    auto* data = smbiosDir.dir[smbiosDirIndex].dataStorage;
++    if (std::memcmp(data, "_SM3_", 5) == 0)
++    {
++        const size_t offset = data[6];
++        if (offset < sizeof(EntryPointStructure30) || offset >= mdr2SMBIOS.dataSize)
++        {
++            return false;
++        }
++        const size_t bytes = mdr2SMBIOS.dataSize - offset;
++        std::memmove(data, data + offset, bytes);
++        std::memset(data + bytes, 0, offset);
++    }
+     systemInfoUpdate();
+     smbiosDir.dir[smbiosDirIndex].common.dataVersion = mdr2SMBIOS.dirVer;
+     smbiosDir.dir[smbiosDirIndex].common.timestamp = mdr2SMBIOS.timestamp;
