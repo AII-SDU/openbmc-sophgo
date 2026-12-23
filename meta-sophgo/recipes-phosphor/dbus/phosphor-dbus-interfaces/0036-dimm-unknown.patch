@@ -1,0 +1,26 @@
+Subject: [PATCH] Append missing DIMM enum values without renumbering existing ones
+
+Upstream-Status: Inappropriate [SG2042 inventory integration]
+
+--- a/yaml/xyz/openbmc_project/Inventory/Item/Dimm.interface.yaml
++++ b/yaml/xyz/openbmc_project/Inventory/Item/Dimm.interface.yaml
+@@ -84,6 +84,9 @@
+           - name: AddressParity
+             description: >
+                 Address parity errors can be corrected.
++          - name: Unknown
++            description: >
++                The error correction capability is not known.
+     - name: MemoryTech
+       description: >
+           This property shall contain the type ofmemory that this Resource
+@@ -269,3 +272,9 @@
+           - name: Die
+             description: >
+                 A die within a package.
++          - name: Unknown
++            description: >
++                The module type is not known.
++          - name: RowOfChips
++            description: >
++                A row of chips rather than a DIMM module.

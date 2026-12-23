@@ -1,0 +1,143 @@
+Subject: [PATCH] Accumulate present DIMMs in KiB and omit unknown geometry
+
+Upstream-Status: Inappropriate [SG2042 inventory integration]
+
+--- a/redfish-core/lib/systems.hpp
++++ b/redfish-core/lib/systems.hpp
+@@ -233,6 +233,21 @@
+         });
+ }
+ 
++// All callbacks for this response run on the bmcweb io_context. Keep
++// integer KiB per request and convert the running sum only for presentation.
++inline void addPresentMemory(nlohmann::json& summary, uint64_t& totalKiB,
++                             uint32_t sizeKiB, bool present)
++{
++    if (!present || sizeKiB == 0)
++    {
++        return;
++    }
++    totalKiB += sizeKiB;
++    summary["TotalSystemMemoryGiB"] =
++        static_cast<double>(totalKiB) / 1048576.0;
++    summary["Status"]["State"] = "Enabled";
++}
++
+ /*
+  * @brief Retrieves computer system properties over dbus
+  *
+@@ -264,6 +279,7 @@
+             messages::internalError(aResp->res);
+             return;
+         }
++        auto totalKiB = std::make_shared<uint64_t>(0);
+         // Iterate over all retrieved ObjectPaths.
+         for (const std::pair<
+                  std::string,
+@@ -302,8 +318,8 @@
+ 
+                         sdbusplus::asio::getAllProperties(
+                             *crow::connections::systemBus, connection.first,
+-                            path, "xyz.openbmc_project.Inventory.Item.Dimm",
+-                            [aResp, service{connection.first},
++                            path, "", // Include Inventory.Item.Present.
++                            [aResp, totalKiB, service{connection.first},
+                              path](const boost::system::error_code ec2,
+                                    const dbus::utility::DBusPropertiesMap&
+                                        properties) {
+@@ -338,45 +354,21 @@
+                                 return;
+                             }
+ 
+-                            const uint32_t* memorySizeInKB = nullptr;
+-
+-                            const bool success =
+-                                sdbusplus::unpackPropertiesNoThrow(
+-                                    dbus_utils::UnpackErrorPrinter(),
+-                                    properties, "MemorySizeInKB",
+-                                    memorySizeInKB);
+-
+-                            if (!success)
++                            const uint32_t* sizeKiB = nullptr;
++                            const bool* present = nullptr;
++                            if (!sdbusplus::unpackPropertiesNoThrow(
++                                    dbus_utils::UnpackErrorPrinter(), properties,
++                                    "MemorySizeInKB", sizeKiB, "Present", present))
+                             {
+                                 messages::internalError(aResp->res);
+                                 return;
+                             }
+-
+-                            if (memorySizeInKB != nullptr)
++                            if (sizeKiB != nullptr)
+                             {
+-                                nlohmann::json& totalMemory =
+-                                    aResp->res
+-                                        .jsonValue["MemorySummary"]
+-                                                  ["TotalSystemMemoryGiB"];
+-                                const uint64_t* preValue =
+-                                    totalMemory.get_ptr<const uint64_t*>();
+-                                if (preValue == nullptr)
+-                                {
+-                                    aResp->res
+-                                        .jsonValue["MemorySummary"]
+-                                                  ["TotalSystemMemoryGiB"] =
+-                                        *memorySizeInKB / (1024 * 1024);
+-                                }
+-                                else
+-                                {
+-                                    aResp->res
+-                                        .jsonValue["MemorySummary"]
+-                                                  ["TotalSystemMemoryGiB"] =
+-                                        *memorySizeInKB / (1024 * 1024) +
+-                                        *preValue;
+-                                }
+-                                aResp->res.jsonValue["MemorySummary"]["Status"]
+-                                                    ["State"] = "Enabled";
++                                addPresentMemory(
++                                    aResp->res.jsonValue["MemorySummary"],
++                                    *totalKiB, *sizeKiB,
++                                    present == nullptr || *present);
+                             }
+                             });
+ 
+--- a/redfish-core/lib/memory.hpp
++++ b/redfish-core/lib/memory.hpp
+@@ -443,7 +443,8 @@
+         return;
+     }
+ 
+-    if (memoryDataWidth != nullptr)
++    if (memoryDataWidth != nullptr && *memoryDataWidth != 0 &&
++        *memoryDataWidth != 0xffff)
+     {
+         aResp->res.jsonValue[jsonPtr]["DataWidthBits"] = *memoryDataWidth;
+     }
+@@ -479,7 +480,8 @@
+         aResp->res.jsonValue[jsonPtr]["Status"]["State"] = "Absent";
+     }
+ 
+-    if (memoryTotalWidth != nullptr)
++    if (memoryTotalWidth != nullptr && *memoryTotalWidth != 0 &&
++        *memoryTotalWidth != 0xffff)
+     {
+         aResp->res.jsonValue[jsonPtr]["BusWidthBits"] = *memoryTotalWidth;
+     }
+@@ -491,7 +493,7 @@
+ 
+         for (const char* v : values)
+         {
+-            if (ecc->ends_with(v))
++            if (ecc->substr(ecc->find_last_of('.') + 1) == v)
+             {
+                 aResp->res.jsonValue[jsonPtr]["ErrorCorrection"] = v;
+                 break;
+@@ -508,7 +510,7 @@
+ 
+         for (const char* v : values)
+         {
+-            if (formFactor->ends_with(v))
++            if (formFactor->substr(formFactor->find_last_of('.') + 1) == v)
+             {
+                 aResp->res.jsonValue[jsonPtr]["BaseModuleType"] = v;
+                 break;

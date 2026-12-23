@@ -30,6 +30,7 @@ SRC_URI:append = " \
     file://0022-password-policy-400.patch \
     file://0023-chassis-asset-tag.patch \
     file://0024-dongshan-management.patch \
+    file://0025-smbios-memory-summary.patch \
     file://dongshan_management_routes.hpp;subdir=git/redfish-core/lib \
     file://DongshanSnmpTraps.hpp;subdir=git/include \
     file://dongshan_snmp_routes.hpp;subdir=git/redfish-core/lib \

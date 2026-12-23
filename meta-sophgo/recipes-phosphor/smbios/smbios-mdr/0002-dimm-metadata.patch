@@ -1,0 +1,108 @@
+Subject: [PATCH] Report actual DIMM geometry and preserve unknown array ECC
+
+Upstream-Status: Inappropriate [SG2042 inventory integration]
+
+--- a/include/dimm.hpp
++++ b/include/dimm.hpp
+@@ -220,15 +220,11 @@
+  * @brief Map SMBIOS 3.2 Memory Array Error Correction Types to
+  * xyz.openbmc_project.Inventory.Item.Dimm.Ecc types.
+  *
+- * SMBIOS 3.2 Memory Array Error Correction Types 'Unknown', 'None', 'CRC' are
+- * mapped to EccType::NoECC since the DBUs interface does not support those
+- * representations.
++ * Only Type 16 None explicitly indicates lack of error correction.
+  */
+ const std::map<uint8_t, EccType> dimmEccTypeMap = {
+-    {0x1, EccType::NoECC},        {0x2, EccType::NoECC},
+     {0x3, EccType::NoECC},        {0x4, EccType::AddressParity},
+-    {0x5, EccType::SingleBitECC}, {0x6, EccType::MultiBitECC},
+-    {0x7, EccType::NoECC}};
++    {0x5, EccType::SingleBitECC}, {0x6, EccType::MultiBitECC}};
+ 
+ } // namespace smbios
+ 
+--- a/src/dimm.cpp
++++ b/src/dimm.cpp
+@@ -66,7 +66,37 @@
+ 
+     auto memoryInfo = reinterpret_cast<struct MemoryInfo*>(dataIn);
+ 
+-    memoryDataWidth(memoryInfo->dataWidth);
++    // Reserve zero for unavailable widths on D-Bus.
++    memoryDataWidth(memoryInfo->dataWidth == 0xffff ? 0 : memoryInfo->dataWidth);
++    memoryTotalWidth(memoryInfo->totalWidth == 0xffff ? 0 : memoryInfo->totalWidth);
++
++    // Type 17 DIMM alone does not imply registered memory. Consult the
++    // Registered, Unbuffered and LRDIMM bits in Type Detail.
++    auto module = FormFactor::Unknown;
++    if (memoryInfo->formFactor == 0x09)
++    {
++        switch (memoryInfo->typeDetail & 0xe000)
++        {
++            case 0x2000:
++                module = FormFactor::RDIMM;
++                break;
++            case 0x4000:
++                module = FormFactor::UDIMM;
++                break;
++            case 0x8000:
++                module = FormFactor::LRDIMM;
++                break;
++        }
++    }
++    else if (memoryInfo->formFactor == 0x0d)
++    {
++        module = FormFactor::SO_DIMM;
++    }
++    else if (memoryInfo->formFactor == 0x0b)
++    {
++        module = FormFactor::RowOfChips;
++    }
++    formFactor(module);
+ 
+     if (memoryInfo->size == maxOldDimmSize)
+     {
+@@ -88,6 +118,11 @@
+     memoryAttributes(memoryInfo->attributes);
+     memoryConfiguredSpeedInMhz(memoryInfo->confClockSpeed);
+ 
++    if (memoryInfo->size == 0)
++    {
++        present(false);
++        functional(false);
++    }
+     updateEccType(memoryInfo->phyArrayHandle);
+ 
+     if (!motherboardPath.empty())
+@@ -102,6 +137,7 @@
+ 
+ void Dimm::updateEccType(uint16_t exPhyArrayHandle)
+ {
++    ecc(EccType::Unknown);
+     uint8_t* dataIn = storage;
+ 
+     while (dataIn != nullptr)
+@@ -119,11 +155,7 @@
+         {
+             std::map<uint8_t, EccType>::const_iterator it =
+                 dimmEccTypeMap.find(info->memoryErrorCorrection);
+-            if (it == dimmEccTypeMap.end())
+-            {
+-                ecc(EccType::NoECC);
+-            }
+-            else
++            if (it != dimmEccTypeMap.end())
+             {
+                 ecc(it->second);
+             }
+@@ -153,7 +185,8 @@
+ static constexpr uint16_t dimmSizeUnit = 1024;
+ void Dimm::dimmSize(const uint16_t size)
+ {
+-    size_t result = size & maxOldDimmSize;
++    // 0xffff means a populated device of unknown capacity.
++    size_t result = size == 0xffff ? 0 : size & maxOldDimmSize;
+     if (0 == (size & baseNewVersionDimmSize))
+     {
+         result = result * dimmSizeUnit;
