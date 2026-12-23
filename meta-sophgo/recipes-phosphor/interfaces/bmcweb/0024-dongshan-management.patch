@@ -1,0 +1,120 @@
+Subject: [PATCH] Preserve audit context across async dispatch and expose platform resources
+
+Upstream-Status: Inappropriate [DongShan platform]
+
+--- a/http/http_request.hpp
++++ b/http/http_request.hpp
+@@ -33,6 +33,15 @@
+ 
+     std::shared_ptr<persistent_data::UserSession> session;
+ 
++    // Routing moves the request into the async privilege callback. Keep
++    // only the audit metadata shared with the connection until completion.
++    struct AuditContext
++    {
++        std::string route;
++        std::string user;
++        std::string method;
++    };
++    std::shared_ptr<AuditContext> audit = std::make_shared<AuditContext>();
+     std::string userRole{};
+     Request(boost::beast::http::request<boost::beast::http::string_body> reqIn,
+             std::error_code& ec) :
+@@ -49,7 +58,7 @@
+         req(other.req), fields(req.base()), isSecure(other.isSecure),
+         body(req.body()), ioService(other.ioService),
+         ipAddress(other.ipAddress), session(other.session),
+-        userRole(other.userRole)
++        audit(other.audit), userRole(other.userRole)
+     {
+         setUrlInfo();
+     }
+@@ -58,7 +67,8 @@
+         req(std::move(other.req)), fields(req.base()), isSecure(other.isSecure),
+         body(req.body()), ioService(other.ioService),
+         ipAddress(std::move(other.ipAddress)),
+-        session(std::move(other.session)), userRole(std::move(other.userRole))
++        session(std::move(other.session)), audit(other.audit),
++        userRole(std::move(other.userRole))
+     {
+         setUrlInfo();
+     }
+--- a/http/routing.hpp
++++ b/http/routing.hpp
+@@ -1377,6 +1377,13 @@
+         }
+ 
+         BaseRule& rule = *foundRoute.route.rule;
++        // Never store client-controlled URL parameters or query strings.
++        req.audit->route = rule.rule;
++        req.audit->method = req.methodString();
++        if (req.session)
++        {
++            req.audit->user = req.session->username;
++        }
+         RoutingParams params = std::move(foundRoute.route.params);
+ 
+         BMCWEB_LOG_DEBUG << "Matched rule '" << rule.rule << "' "
+--- a/include/login_routes.hpp
++++ b/include/login_routes.hpp
+@@ -166,6 +166,7 @@
+             password = req.getHeaderValue("password");
+         }
+ 
++        req.audit->user = username;
+         if (!username.empty() && !password.empty())
+         {
+             int pamrc = pamAuthenticateUser(username, password);
+--- a/redfish-core/lib/redfish_sessions.hpp
++++ b/redfish-core/lib/redfish_sessions.hpp
+@@ -191,6 +191,7 @@
+         return;
+     }
+ 
++    req.audit->user = username;
+     if (password.empty() || username.empty() ||
+         asyncResp->res.result() != boost::beast::http::status::ok)
+     {
+--- a/redfish-core/include/redfish.hpp
++++ b/redfish-core/include/redfish.hpp
+@@ -35,6 +35,7 @@
+ #include "metric_report_definition.hpp"
+ #include "network_protocol.hpp"
+ #include "pcie.hpp"
++#include "dongshan_management_routes.hpp"
+ #include "power.hpp"
+ #include "power_subsystem.hpp"
+ #include "processor.hpp"
+@@ -148,6 +149,7 @@
+ #endif
+ 
+         requestRoutesBMCLogServiceCollection(app);
++        requestRoutesDongshanManagement(app);
+ #ifdef BMCWEB_ENABLE_REDFISH_BMC_JOURNAL
+         requestRoutesBMCJournalLogService(app);
+         requestRoutesBMCJournalLogEntryCollection(app);
+--- a/redfish-core/lib/log_services.hpp
++++ b/redfish-core/lib/log_services.hpp
+@@ -2263,6 +2263,8 @@
+         "Collection of LogServices for this Manager";
+     nlohmann::json& logServiceArray = asyncResp->res.jsonValue["Members"];
+     logServiceArray = nlohmann::json::array();
++    logServiceArray.push_back(
++        {{"@odata.id", "/redfish/v1/Managers/bmc/LogServices/AuditLog"}});
+ 
+ #ifdef BMCWEB_ENABLE_REDFISH_BMC_JOURNAL
+     nlohmann::json::object_t journal;
+--- a/redfish-core/lib/chassis.hpp
++++ b/redfish-core/lib/chassis.hpp
+@@ -396,6 +396,11 @@
+ 
+                 asyncResp->res.jsonValue["Name"] = chassisId;
+                 asyncResp->res.jsonValue["Id"] = chassisId;
++                if (chassisId == "SG2042")
++                {
++                    asyncResp->res.jsonValue["NetworkAdapters"]["@odata.id"] =
++                        "/redfish/v1/Chassis/SG2042/NetworkAdapters";
++                }
+ #ifdef BMCWEB_ALLOW_DEPRECATED_POWER_THERMAL
+                 asyncResp->res.jsonValue["Thermal"]["@odata.id"] =
+                     "/redfish/v1/Chassis/" + chassisId + "/Thermal";

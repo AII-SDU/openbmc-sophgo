@@ -29,6 +29,8 @@ SRC_URI:append = " \
     file://0021-missing-dump-entry-404.patch \
     file://0022-password-policy-400.patch \
     file://0023-chassis-asset-tag.patch \
+    file://0024-dongshan-management.patch \
+    file://dongshan_management_routes.hpp;subdir=git/redfish-core/lib \
     file://DongshanSnmpTraps.hpp;subdir=git/include \
     file://dongshan_snmp_routes.hpp;subdir=git/redfish-core/lib \
     file://DongshanSecurity.hpp;subdir=git/include \

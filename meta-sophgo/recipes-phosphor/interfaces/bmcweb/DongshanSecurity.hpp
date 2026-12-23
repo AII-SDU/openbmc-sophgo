@@ -383,11 +383,20 @@ inline Json collectConfiguration(const fs::path& root = "/")
                 {"Created", utcNow()}, {"Files", files}};
 }
 
+inline constexpr size_t auditCount = 256;
+inline constexpr size_t auditBytes = 128 * 1024;
+inline constexpr size_t auditFiles = 4;
+inline fs::path auditPath(const fs::path& directory, size_t index)
+{
+    return directory / (index == 0 ? "audit.jsonl" :
+                        "audit." + std::to_string(index) + ".jsonl");
+}
+
 inline void audit(const std::string& user, const std::string& ip,
                   const std::string& operation, unsigned status,
                   const fs::path& directory = auditDirectory)
 {
-    const Json entry{{"Time", utcNow()}, {"UserName", user.substr(0, 64)},
+    const Json entry{{"Id", hexEncode(randomBytes(16))}, {"Time", utcNow()}, {"UserName", user.substr(0, 64)},
         {"ClientIP", ip.substr(0, 64)}, {"Operation", operation.substr(0, 512)},
         {"Status", status}};
     const std::string line = entry.dump(-1, ' ', false, Json::error_handler_t::replace) + "\n";
@@ -397,17 +406,29 @@ inline void audit(const std::string& user, const std::string& ip,
     Fd lock(open((directory / ".lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600));
     if (lock.get() < 0 || flock(lock.get(), LOCK_EX) != 0)
     { throw std::runtime_error("Audit lock failed"); }
-    const fs::path active = directory / "audit.jsonl";
-    std::error_code ec;
-    if (fs::exists(active) && fs::file_size(active) >= 1024 * 1024)
+    const fs::path active = auditPath(directory, 0);
+    if (fs::exists(active))
     {
-        fs::rename(directory / "audit.2.jsonl", directory / "audit.3.jsonl", ec);
-        ec.clear();
-        fs::rename(directory / "audit.1.jsonl", directory / "audit.2.jsonl", ec);
-        fs::rename(active, directory / "audit.1.jsonl");
+        bool full = fs::file_size(active) + line.size() > auditBytes;
+        if (!full)
+        {
+            const auto previous = readFile(active, auditBytes);
+            full = std::count(previous.begin(), previous.end(), '\n') >=
+                       static_cast<std::ptrdiff_t>(auditCount) ||
+                   (!previous.empty() && previous.back() != '\n');
+        }
+        if (full)
+        {
+            for (size_t i = auditFiles - 1; i > 0; --i)
+            {
+                const auto source = auditPath(directory, i - 1);
+                if (fs::exists(source)) { fs::rename(source, auditPath(directory, i)); }
+            }
+        }
     }
     Fd fd(open(active.c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600));
-    if (fd.get() < 0) { throw std::runtime_error("Audit open failed"); }
+    if (fd.get() < 0 || fchmod(fd.get(), 0600) != 0)
+    { throw std::runtime_error("Audit open failed"); }
     writeAll(fd.get(), line);
     if (fsync(fd.get()) != 0) { throw std::runtime_error("Audit sync failed"); }
 }
@@ -415,15 +436,36 @@ inline void audit(const std::string& user, const std::string& ip,
 inline Json auditEntries(const fs::path& directory = auditDirectory)
 {
     Json entries = Json::array();
-    const std::string text = readFile(directory / "audit.jsonl", 1024 * 1024 + 4096);
-    std::size_t start = 0;
-    while (start < text.size())
+    if (!fs::exists(directory)) { return entries; }
+    privateDirectory(directory);
+    Fd lock(open((directory / ".lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600));
+    if (lock.get() < 0 || flock(lock.get(), LOCK_SH) != 0)
+    { throw std::runtime_error("Audit read lock failed"); }
+    for (size_t index = auditFiles; index > 0; --index)
     {
-        const auto end = text.find('\n', start);
-        if (end == std::string::npos) { break; }
-        Json item = Json::parse(text.substr(start, end - start), nullptr, false);
-        if (!item.is_discarded()) { entries.push_back(std::move(item)); }
-        start = end + 1;
+        const auto file = auditPath(directory, index - 1);
+        if (!fs::exists(file)) { continue; }
+        // Previous firmware used 1 MiB files without stable IDs.
+        const auto text = readFile(file, 1024 * 1024 + 4096);
+        size_t start = 0;
+        while (start < text.size())
+        {
+            const auto end = text.find('\n', start);
+            if (end == std::string::npos) { break; }
+            Json item = Json::parse(text.substr(start, end - start), nullptr, false);
+            start = end + 1;
+            if (!item.is_object() || !item["Time"].is_string() ||
+                !item["UserName"].is_string() || !item["ClientIP"].is_string() ||
+                !item["Operation"].is_string() || !item["Status"].is_number_unsigned())
+            { continue; }
+            if (!item["Id"].is_string())
+            {
+                // Old routes may contain unfiltered path parameters.
+                item["Operation"] = "Legacy operation (redacted)";
+                item.erase("Id");
+            }
+            entries.push_back(std::move(item));
+        }
     }
     return entries;
 }
